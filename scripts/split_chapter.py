@@ -74,6 +74,18 @@ def clean_title(name: str) -> str:
     return cleaned
 
 
+def ensure_unique_span_titles(spans: list[SectionSpan]) -> list[SectionSpan]:
+    """Avoid generating different subsections with the exact same title."""
+    seen: dict[str, int] = {}
+    for span in spans:
+        title = span.raw_title
+        count = seen.get(title, 0) + 1
+        seen[title] = count
+        if count > 1:
+            span.raw_title = f"{title}（续 {count}）"
+    return spans
+
+
 def sanitize_dirname(name: str) -> str:
     base = clean_title(name)
     cleaned = re.sub(r'[\\/:*?"<>|]', " ", base)
@@ -89,7 +101,7 @@ def trim_utf8_bytes(text: str, max_bytes: int = 180) -> str:
 
 
 def split_sections_with_spans(content: str) -> list[SectionSpan]:
-    """Split at H2 headings and include any leading title/preamble as the first span."""
+    """Split at H2 headings; leading title/preamble is intentionally excluded."""
     lines = content.splitlines(keepends=True)
     raw_spans: list[SectionSpan] = []
     current_raw_title: str | None = None
@@ -134,39 +146,12 @@ def split_sections_with_spans(content: str) -> list[SectionSpan]:
             )
         )
 
-    excluded = {"导航", "小节索引"}
+    excluded = {"导航", "小节索引", "目录", "目录索引", "本节目录", "本章目录", "子目录", "子章节"}
     section_spans = [
         span for span in raw_spans if span.raw_title.strip() not in excluded
     ]
     if section_spans:
-        leading_end = raw_spans[0].start_line
-        leading_lines = lines[:leading_end]
-        if first_h1 is not None and first_h1[0] < leading_end:
-            leading_title = first_h1[1]
-            heading_line = first_h1[0]
-            leading_lines = (
-                leading_lines[:heading_line] + leading_lines[heading_line + 1 :]
-            )
-        else:
-            leading_title = "主体内容"
-        while leading_lines and (
-            not leading_lines[-1].strip()
-            or re.fullmatch(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*", leading_lines[-1])
-        ):
-            leading_lines.pop()
-        leading_body = "".join(leading_lines).strip()
-        has_leading_title = first_h1 is not None and first_h1[0] < leading_end
-        if leading_body or has_leading_title:
-            section_spans.insert(
-                0,
-                SectionSpan(
-                    raw_title=leading_title,
-                    start_line=0,
-                    end_line=leading_end,
-                    body=leading_body,
-                ),
-            )
-        return section_spans
+        return ensure_unique_span_titles(section_spans)
 
     fallback_end = raw_spans[0].start_line if raw_spans else len(lines)
     if first_h1 is None:
@@ -182,14 +167,14 @@ def split_sections_with_spans(content: str) -> list[SectionSpan]:
         or re.fullmatch(r"\s*(?:-{3,}|\*{3,}|_{3,})\s*", body_lines[-1])
     ):
         body_lines.pop()
-    return [
+    return ensure_unique_span_titles([
         SectionSpan(
             raw_title=raw_title,
             start_line=0,
             end_line=len(lines),
             body="".join(body_lines).strip(),
         )
-    ]
+    ])
 
 
 def normalize_sec_body(sec_body: str) -> str:
@@ -293,6 +278,45 @@ def update_parent_index(
     return "\n\n".join(parts) + "\n"
 
 
+def extract_leading_preamble(content: str) -> str:
+    lines = content.splitlines()
+    preamble: list[str] = []
+    in_code = False
+    for line in lines:
+        stripped = line.strip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+        if not in_code and re.match(r"^\s*##\s+(?!#)", line):
+            break
+        if re.match(r"^\s*#\s+(?!#)", line):
+            continue
+        preamble.append(line)
+    while preamble and (not preamble[-1].strip() or re.fullmatch(r"\s*-{3,}\s*", preamble[-1])):
+        preamble.pop()
+    return "\n".join(preamble).strip()
+
+
+def merge_leading_preamble(book_root: Path, target_dir: Path, content: str) -> None:
+    preamble = extract_leading_preamble(content)
+    if not preamble:
+        return
+    parent_index = metadata_index_path(book_root, target_dir.parent)
+    if not parent_index.is_file():
+        return
+    parent_content = parent_index.read_text(encoding="utf-8")
+    if preamble in parent_content:
+        return
+    lines = parent_content.splitlines(keepends=True)
+    insert_at = len(lines)
+    for idx, line in enumerate(lines):
+        if re.match(r"^\s*##\s+(?!#)", line):
+            insert_at = idx
+            break
+    block = preamble.rstrip() + "\n\n"
+    lines.insert(insert_at, block)
+    parent_index.write_text("".join(lines), encoding="utf-8")
+
+
 def split_directory_chapter(
     target_dir: Path,
     chapter_id: str,
@@ -312,6 +336,7 @@ def split_directory_chapter(
     spans = split_sections_with_spans(content)
     if not spans:
         return False, index_file
+    merge_leading_preamble(book_root, target_dir, content)
 
     if not dry_run and archive_original:
         removed_dir = book_root / ".removed"
@@ -328,8 +353,9 @@ def split_directory_chapter(
     print(f"共检测到 {len(spans)} 个可拆分片段:\n")
 
     link_entries: list[tuple[str, str, str]] = []
+    sub_width = max(2, len(str(len(spans)))) if len(spans) >= 10 else 1
     for idx, span in enumerate(spans, start=1):
-        sub_id = f"{chapter_id}.{idx}"
+        sub_id = f"{chapter_id}.{idx:0{sub_width}d}"
         display_title = clean_title(span.raw_title)
         safe_title = sanitize_dirname(span.raw_title)
         raw_body = normalize_sec_body(span.body)
@@ -350,7 +376,7 @@ def split_directory_chapter(
 
         sub_markdown = (
             f"# {sub_id} {display_title}\n\n"
-            f"> **简介**：{summary}\n\n"
+            f"**介绍**: {summary}\n\n"
             f"---\n\n"
             f"{clean_body}\n"
         )

@@ -9,15 +9,15 @@ from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 
 _SECTION_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(?=[_\s-]|$)")
-_INDEX_MARKER = re.compile(r"^(.+)\.0_index(\d*)\.md$", re.IGNORECASE)
+_INDEX_MARKER = re.compile(r"^(.+)\.(?:0|00)_index(\d*)\.md$", re.IGNORECASE)
 _CHINESE_INDEX_MARKER = re.compile(
-    r"^(\d+(?:\.\d+)*)(?:\.0)?_简介(\d*)\.md$", re.IGNORECASE
+    r"^(\d+(?:\.\d+)*)(?:\.(?:0|00))?_简介(\d*)\.md$", re.IGNORECASE
 )
 _INTRODUCTION_MARKER = re.compile(
-    r"^(.+)\.0_介绍(\d*)\.md$", re.IGNORECASE
+    r"^(.+)\.(?:0|00)_介绍(\d*)\.md$", re.IGNORECASE
 )
 _UPPER_INDEX_MARKER = re.compile(
-    r"^(.+)\.0_INDEX(\d*)\.md$", re.IGNORECASE
+    r"^(.+)\.(?:0|00)_INDEX(\d*)\.md$", re.IGNORECASE
 )
 _SECTIONED_INDEX_MARKER = re.compile(
     r"^(\d+(?:\.\d+)*)_index(\d*)\.md$", re.IGNORECASE
@@ -44,9 +44,27 @@ def index_filename(
     if chinese is None:
         name = directory.name if isinstance(directory, Path) else str(directory)
         chinese = bool(re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", name))
+    width = 1
+    if isinstance(directory, Path) and directory.is_dir():
+        sibling_widths = []
+        for entry in directory.iterdir():
+            if entry.name.startswith("."):
+                continue
+            if entry.is_file() and is_index_marker_name(entry.name):
+                continue
+            name = entry.stem if entry.is_file() else entry.name
+            match = re.match(
+                rf"^{re.escape(identifier)}\.(\d+)(?:[_\s-]|$)",
+                name,
+            )
+            if match:
+                sibling_widths.append(len(match.group(1)))
+        if sibling_widths:
+            width = max(sibling_widths)
+    zero = "0" * width
     if chinese:
-        return f"{identifier}.0_介绍{suffix}.md"
-    return f"{identifier}.0_INDEX{suffix}.md"
+        return f"{identifier}.{zero}_介绍{suffix}.md"
+    return f"{identifier}.{zero}_INDEX{suffix}.md"
 
 
 def metadata_directory(book_root: Path) -> Path:
@@ -280,28 +298,36 @@ def index_marker_parts(filename: str) -> tuple[str, int] | None:
     match = _UPPER_INDEX_MARKER.fullmatch(filename)
     if match is not None:
         identifier = match.group(1)
-        if identifier.endswith(".0"):
+        if identifier.endswith(".00"):
+            identifier = identifier[:-3]
+        elif identifier.endswith(".0"):
             identifier = identifier[:-2]
         return identifier, int(match.group(2) or 1)
 
     match = _INTRODUCTION_MARKER.fullmatch(filename)
     if match is not None:
         identifier = match.group(1)
-        if identifier.endswith(".0"):
+        if identifier.endswith(".00"):
+            identifier = identifier[:-3]
+        elif identifier.endswith(".0"):
             identifier = identifier[:-2]
         return identifier, int(match.group(2) or 1)
 
     match = _INDEX_MARKER.fullmatch(filename)
     if match is not None:
         identifier = match.group(1)
-        if identifier.endswith(".0"):
+        if identifier.endswith(".00"):
+            identifier = identifier[:-3]
+        elif identifier.endswith(".0"):
             identifier = identifier[:-2]
         return identifier, int(match.group(2) or 1)
 
     match = _CHINESE_INDEX_MARKER.fullmatch(filename)
     if match is not None:
         identifier = match.group(1)
-        if identifier.endswith(".0"):
+        if identifier.endswith(".00"):
+            identifier = identifier[:-3]
+        elif identifier.endswith(".0"):
             identifier = identifier[:-2]
         return identifier, int(match.group(2) or 1)
 
