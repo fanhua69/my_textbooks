@@ -25,6 +25,16 @@ def safe_component(value: str) -> str:
     return value or "untitled"
 
 
+def jsons_directory() -> Path:
+    textbook_path = os.environ.get("TEXTBOOKPATH")
+    textbook_root = (
+        Path(textbook_path).expanduser()
+        if textbook_path
+        else Path(__file__).resolve().parent.parent
+    )
+    return (textbook_root / "jsons").resolve()
+
+
 def resolve_json_file(raw_path: Path) -> Path:
     requested = raw_path.expanduser()
     if not requested.suffix:
@@ -37,12 +47,43 @@ def resolve_json_file(raw_path: Path) -> Path:
     if current.is_file():
         return current
 
-    textbook_path = os.environ.get("TEXTBOOKPATH")
-    if textbook_path:
-        jsons_dir = (Path(textbook_path).expanduser() / "jsons").resolve()
-        for candidate in (jsons_dir / requested, jsons_dir / requested.name):
-            if candidate.is_file():
-                return candidate.resolve()
+    jsons_dir = jsons_directory()
+    for candidate in (jsons_dir / requested, jsons_dir / requested.name):
+        if candidate.is_file():
+            return candidate.resolve()
+
+    if requested.parent == Path(".") and jsons_dir.is_dir():
+        prefix = requested.stem.casefold()
+        matches = sorted(
+            (
+                candidate
+                for candidate in jsons_dir.glob("*.json")
+                if candidate.stem.casefold().startswith(prefix)
+            ),
+            key=lambda candidate: candidate.name.casefold(),
+        )
+        if len(matches) == 1:
+            return matches[0].resolve()
+        if matches:
+            print(
+                f"缩写“{raw_path}”匹配到多个 JSON 文件，请选择：",
+                file=sys.stderr,
+            )
+            for index, candidate in enumerate(matches, start=1):
+                print(f"  {index}. {candidate.name}", file=sys.stderr)
+            while True:
+                print(
+                    f"请输入序号（1-{len(matches)}）：",
+                    end="",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                choice = sys.stdin.readline().strip()
+                if not choice:
+                    raise ValueError("未选择 JSON 文件，请重新运行并输入序号")
+                if choice.isdigit() and 1 <= int(choice) <= len(matches):
+                    return matches[int(choice) - 1].resolve()
+                print("序号无效，请重试。", file=sys.stderr)
 
     return current
 
@@ -117,7 +158,71 @@ def normalize_outline(data: dict[str, Any]) -> None:
     if title is not None:
         data["title"] = title
 
+    normalize_schedule_outline(data)
     normalize_outline_node(data, language)
+
+
+def normalize_schedule_outline(data: dict[str, Any]) -> None:
+    schedule = data.get("schedule")
+    if get_children(data) or not isinstance(schedule, list):
+        return
+
+    curriculum: list[dict[str, Any]] = []
+    goals = data.get("learning_goals")
+    if isinstance(goals, list):
+        goal_nodes = [
+            {"title": goal.strip()}
+            for goal in goals
+            if isinstance(goal, str) and goal.strip()
+        ]
+        if goal_nodes:
+            curriculum.append({"title": "学习目标", "children": goal_nodes})
+
+    interview_question = data.get("target_interview_question")
+    if isinstance(interview_question, str) and interview_question.strip():
+        curriculum.append(
+            {
+                "title": "目标面试问题",
+                "children": [{"title": interview_question.strip()}],
+            }
+        )
+
+    for index, day in enumerate(schedule, 1):
+        if not isinstance(day, dict):
+            continue
+        day_number = day.get("day", index)
+        theme = day.get("theme")
+        if not isinstance(theme, str) or not theme.strip():
+            theme = f"学习计划 {day_number}"
+
+        day_title = f"第{day_number}天：{theme.strip()}"
+        hours = day.get("estimated_study_hours")
+        if isinstance(hours, (int, float)):
+            day_title += f"（预计 {hours:g} 小时）"
+
+        sections: list[dict[str, Any]] = []
+        for key, section_title in (
+            ("core_topics", "核心知识点"),
+            ("hands_on_exercises", "动手练习"),
+            ("deliverable_or_checkpoint", "阶段成果"),
+        ):
+            values = day.get(key)
+            if isinstance(values, str):
+                values = [values]
+            if not isinstance(values, list):
+                continue
+            items = [
+                {"title": value.strip()}
+                for value in values
+                if isinstance(value, str) and value.strip()
+            ]
+            if items:
+                sections.append({"title": section_title, "children": items})
+
+        curriculum.append({"title": day_title, "children": sections})
+
+    if curriculum:
+        data["parts"] = [{"title": "课程计划", "children": curriculum}]
 
 
 def normalize_outline_node(node: dict[str, Any], language: str) -> None:
