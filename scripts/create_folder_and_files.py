@@ -90,24 +90,49 @@ def validate(data: dict[str, Any]) -> None:
     walk(data, "Root")
 
 
+def localized_title(value: Any, language: str) -> str | None:
+    if isinstance(value, str) and value.strip():
+        return value
+    if not isinstance(value, dict):
+        return None
+
+    preferred = language.lower().replace("_", "-").split("-", 1)[0]
+    if preferred == "cn":
+        preferred = "zh"
+    for key in dict.fromkeys((preferred, "zh", "en")):
+        candidate = value.get(key)
+        if isinstance(candidate, str) and candidate.strip():
+            return candidate
+    return None
+
+
 def normalize_outline(data: dict[str, Any]) -> None:
-    if not isinstance(data.get("title"), str) or not data["title"].strip():
+    language = str(data.get("language") or "zh")
+    title = localized_title(data.get("title"), language)
+    if title is None:
         for key in ("outline_title", "course_title", "book_title", "name"):
-            value = data.get(key)
-            if isinstance(value, str) and value.strip():
-                data["title"] = value
+            title = localized_title(data.get(key), language)
+            if title is not None:
                 break
+    if title is not None:
+        data["title"] = title
 
-    normalize_outline_node(data)
+    normalize_outline_node(data, language)
 
 
-def normalize_outline_node(node: dict[str, Any]) -> None:
-    if not isinstance(node.get("title"), str):
+def normalize_outline_node(node: dict[str, Any], language: str) -> None:
+    title = localized_title(node.get("title"), language)
+    if title is None:
         for key in ("name", "label", "outline_title", "course_title"):
-            value = node.get(key)
-            if isinstance(value, str) and value.strip():
-                node["title"] = value
+            title = localized_title(node.get(key), language)
+            if title is not None:
                 break
+    if title is None:
+        title = localized_title(
+            {"zh": node.get("zh"), "en": node.get("en")}, language
+        )
+    if title is not None:
+        node["title"] = title
 
     child_keys = (
         "parts",
@@ -130,11 +155,12 @@ def normalize_outline_node(node: dict[str, Any]) -> None:
             if isinstance(child, str) and key in child_keys:
                 children[index] = {"title": child}
             elif isinstance(child, dict):
-                normalize_outline_node(child)
+                normalize_outline_node(child, language)
 
 
 def node_number(node: dict[str, Any], fallback: str) -> str:
     for key in (
+        "part_number",
         "chapter_id",
         "section_id",
         "subsection_id",
@@ -144,6 +170,7 @@ def node_number(node: dict[str, Any], fallback: str) -> str:
         "lesson_id",
         "topic_id",
         "item_id",
+        "chapter",
     ):
         value = node.get(key)
         if isinstance(value, (str, int)) and re.fullmatch(
