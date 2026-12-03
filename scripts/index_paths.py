@@ -24,7 +24,16 @@ _SECTIONED_INDEX_MARKER = re.compile(
 )
 _LEGACY_INDEX = re.compile(r"^(?:~|_)?index(\d*)\.md$", re.IGNORECASE)
 _ARCHIVED_INDEX = re.compile(r"^.+_(?:index|简介)\d*\.md$", re.IGNORECASE)
+_CONTENTS_MARKER = re.compile(r"^\d+_(?:大纲|contents)\.md$", re.IGNORECASE)
 META_DIRECTORY = ".meta"
+
+
+def is_contents_marker_name(name: str) -> bool:
+    return (
+        name == "目录.md"
+        or name.casefold() == "contents.md"
+        or _CONTENTS_MARKER.fullmatch(name) is not None
+    )
 
 
 def directory_identifier(directory: Path | str) -> str:
@@ -75,6 +84,9 @@ def metadata_contents_path(book_root: Path) -> Path:
     for name in ("0_大纲.md", "0_CONTENTS.md", "contents.md", "目录.md"):
         path = book_root / name
         if path.is_file():
+            return path
+    for path in sorted(book_root.iterdir(), key=lambda entry: entry.name.casefold()):
+        if path.is_file() and is_contents_marker_name(path.name):
             return path
     name = "0_大纲.md" if re.search(
         r"[\u3400-\u4dbf\u4e00-\u9fff]",

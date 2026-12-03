@@ -13,6 +13,7 @@ from urllib.parse import quote
 
 from book_paths import find_book_root
 from index_paths import (
+    is_contents_marker_name,
     is_index_marker_name,
     metadata_contents_path,
     metadata_index_path,
@@ -110,12 +111,7 @@ def discover(root_path: Path) -> Section:
             elif (
                 entry.is_file()
                 and entry.suffix.lower() == ".md"
-                and entry.name not in {
-                    "目录.md",
-                    "contents.md",
-                    "0_CONTENTS.md",
-                    "0_大纲.md",
-                }
+                and not is_contents_marker_name(entry.name)
                 and not is_index_marker_name(entry.name)
             ):
                 section.children.append(

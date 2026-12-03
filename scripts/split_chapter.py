@@ -16,12 +16,25 @@ from index_paths import (
 )
 
 
+EXCLUDED_SECTION_TITLES = {
+    "导航",
+    "小节索引",
+    "目录",
+    "目录索引",
+    "本节目录",
+    "本章目录",
+    "子目录",
+    "子章节",
+}
+
+
 @dataclass
 class SectionSpan:
     raw_title: str
     start_line: int
     end_line: int
     body: str
+    heading_level: int = 2
 
 
 def find_chapter_dir(root: Path, chapter_id: str) -> Path:
@@ -101,11 +114,9 @@ def trim_utf8_bytes(text: str, max_bytes: int = 180) -> str:
 
 
 def split_sections_with_spans(content: str) -> list[SectionSpan]:
-    """Split at H2 headings; leading title/preamble is intentionally excluded."""
+    """Split at the most appropriate heading level; keep the leading title/preamble."""
     lines = content.splitlines(keepends=True)
-    raw_spans: list[SectionSpan] = []
-    current_raw_title: str | None = None
-    current_start: int | None = None
+    headings: list[tuple[int, int, str]] = []
     first_h1: tuple[int, str] | None = None
     in_code = False
 
@@ -116,39 +127,63 @@ def split_sections_with_spans(content: str) -> list[SectionSpan]:
             continue
 
         if not in_code:
-            h1 = re.match(r"^\s*#\s+(?!#)(.+)$", stripped_line)
-            if first_h1 is None and h1:
-                first_h1 = (idx, h1.group(1).strip())
+            match = re.match(r"^\s*(#{1,6})\s+(.+)$", stripped_line)
+            if match:
+                heading_level = len(match.group(1))
+                raw_title = match.group(2).strip()
+                headings.append((idx, heading_level, raw_title))
+                if heading_level == 1 and first_h1 is None:
+                    first_h1 = (idx, raw_title)
 
-            m = re.match(r"^\s*##\s+(?!#)(.+)$", stripped_line)
-            if m:
-                if current_raw_title is not None and current_start is not None:
-                    body_text = "".join(lines[current_start:idx]).strip()
-                    raw_spans.append(
-                        SectionSpan(
-                            raw_title=current_raw_title,
-                            start_line=current_start,
-                            end_line=idx,
-                            body=body_text,
-                        )
-                    )
-                current_raw_title = m.group(1).strip()
-                current_start = idx
+    h1_sections = [
+        heading
+        for heading in headings
+        if heading[1] == 1
+        and (first_h1 is None or heading[0] != first_h1[0])
+        and heading[2].strip() not in EXCLUDED_SECTION_TITLES
+    ]
+    if len(h1_sections) > 1:
+        heading_level = 1
+    elif any(
+        level == 2 and title.strip() not in EXCLUDED_SECTION_TITLES
+        for _, level, title in headings
+    ):
+        heading_level = 2
+    elif any(
+        level == 3 and title.strip() not in EXCLUDED_SECTION_TITLES
+        for _, level, title in headings
+    ):
+        heading_level = 3
+    else:
+        heading_level = None
 
-    if current_raw_title is not None and current_start is not None:
-        body_text = "".join(lines[current_start : len(lines)]).strip()
+    raw_spans: list[SectionSpan] = []
+    section_headings = [
+        (idx, title)
+        for idx, level, title in headings
+        if level == heading_level
+        and (heading_level != 1 or first_h1 is None or idx != first_h1[0])
+    ]
+    for heading_idx, (start_line, raw_title) in enumerate(section_headings):
+        end_line = (
+            section_headings[heading_idx + 1][0]
+            if heading_idx + 1 < len(section_headings)
+            else len(lines)
+        )
         raw_spans.append(
             SectionSpan(
-                raw_title=current_raw_title,
-                start_line=current_start,
-                end_line=len(lines),
-                body=body_text,
+                raw_title=raw_title,
+                start_line=start_line,
+                end_line=end_line,
+                body="".join(lines[start_line:end_line]).strip(),
+                heading_level=heading_level or 2,
             )
         )
 
-    excluded = {"导航", "小节索引", "目录", "目录索引", "本节目录", "本章目录", "子目录", "子章节"}
     section_spans = [
-        span for span in raw_spans if span.raw_title.strip() not in excluded
+        span
+        for span in raw_spans
+        if span.raw_title.strip() not in EXCLUDED_SECTION_TITLES
     ]
     if section_spans:
         return ensure_unique_span_titles(section_spans)
@@ -173,23 +208,36 @@ def split_sections_with_spans(content: str) -> list[SectionSpan]:
             start_line=0,
             end_line=len(lines),
             body="".join(body_lines).strip(),
+            heading_level=heading_level or 2,
         )
     ])
 
 
-def normalize_sec_body(sec_body: str) -> str:
+def normalize_sec_body(sec_body: str, heading_level: int = 2) -> str:
     body_lines = sec_body.splitlines()
     if not body_lines:
         return ""
-    if re.match(r"^\s*##\s+(?!#)", body_lines[0]):
+    heading_pattern = rf"^\s*#{{{heading_level}}}\s+(?!#)"
+    if re.match(heading_pattern, body_lines[0]):
         body_lines = body_lines[1:]
     return "\n".join(body_lines).strip()
 
 
-def shift_sub_headings(text: str) -> str:
-    """清理子小节标题的序号，并将 ### 及更深层级标题的 '#' 减一。"""
+def clean_heading_title(title: str) -> str:
+    title = re.sub(
+        r"^\s*\d+(?:[.．]\d+)*(?:[.．、])?(?=\s|$)\s*",
+        "",
+        title,
+    )
+    return clean_title(title)
+
+
+def renumber_sub_headings(text: str) -> str:
+    """Rebuild heading levels and numbering from H2 within a split section."""
     out_lines: list[str] = []
     in_code = False
+    first_heading_level: int | None = None
+    counters: list[int] = []
 
     for line in text.splitlines():
         stripped = line.lstrip()
@@ -199,13 +247,31 @@ def shift_sub_headings(text: str) -> str:
             continue
 
         if not in_code:
-            m = re.match(r"^(\s*)(#{2,6})(\s+)(.*)$", line)
-            if m:
-                indent, hashes, rest = m.group(1), m.group(2), m.group(3)
-                title = m.group(4)
-                new_hashes = "#" * (len(hashes) - 1) if len(hashes) >= 3 else hashes
-                cleaned_title = clean_title(title)
-                out_lines.append(f"{indent}{new_hashes} {cleaned_title}")
+            match = re.match(r"^(\s*)(#{1,6})\s+(.*)$", line)
+            if match:
+                indent, hashes, title = match.groups()
+                original_level = len(hashes)
+                if first_heading_level is None:
+                    first_heading_level = original_level
+
+                cleaned_title = clean_heading_title(title)
+                if cleaned_title in EXCLUDED_SECTION_TITLES:
+                    out_lines.append(line)
+                    continue
+
+                heading_level = max(
+                    2,
+                    original_level - first_heading_level + 2,
+                )
+                heading_level = min(heading_level, len(counters) + 2)
+                counter_index = heading_level - 2
+                counters = counters[: counter_index + 1]
+                counters.extend([0] * (counter_index + 1 - len(counters)))
+                counters[counter_index] += 1
+                number = ".".join(str(part) for part in counters)
+                out_lines.append(
+                    f"{indent}{'#' * heading_level} {number} {cleaned_title}"
+                )
                 continue
 
         out_lines.append(line)
@@ -278,26 +344,37 @@ def update_parent_index(
     return "\n\n".join(parts) + "\n"
 
 
-def extract_leading_preamble(content: str) -> str:
+def extract_leading_preamble(content: str, heading_level: int = 2) -> str:
     lines = content.splitlines()
     preamble: list[str] = []
     in_code = False
+    title_removed = False
     for line in lines:
         stripped = line.strip()
         if stripped.startswith("```"):
             in_code = not in_code
-        if not in_code and re.match(r"^\s*##\s+(?!#)", line):
-            break
-        if re.match(r"^\s*#\s+(?!#)", line):
-            continue
+        if not in_code:
+            heading = re.match(r"^\s*(#{1,6})\s+(.+)$", line)
+            if heading:
+                level = len(heading.group(1))
+                if level == 1 and not title_removed:
+                    title_removed = True
+                    continue
+                if level == heading_level:
+                    break
         preamble.append(line)
     while preamble and (not preamble[-1].strip() or re.fullmatch(r"\s*-{3,}\s*", preamble[-1])):
         preamble.pop()
     return "\n".join(preamble).strip()
 
 
-def merge_leading_preamble(book_root: Path, target_dir: Path, content: str) -> None:
-    preamble = extract_leading_preamble(content)
+def merge_leading_preamble(
+    book_root: Path,
+    target_dir: Path,
+    content: str,
+    heading_level: int = 2,
+) -> None:
+    preamble = extract_leading_preamble(content, heading_level)
     if not preamble:
         return
     parent_index = metadata_index_path(book_root, target_dir.parent)
@@ -309,7 +386,7 @@ def merge_leading_preamble(book_root: Path, target_dir: Path, content: str) -> N
     lines = parent_content.splitlines(keepends=True)
     insert_at = len(lines)
     for idx, line in enumerate(lines):
-        if re.match(r"^\s*##\s+(?!#)", line):
+        if re.match(rf"^\s*#{{{heading_level}}}\s+(?!#)", line):
             insert_at = idx
             break
     block = preamble.rstrip() + "\n\n"
@@ -336,7 +413,12 @@ def split_directory_chapter(
     spans = split_sections_with_spans(content)
     if not spans:
         return False, index_file
-    merge_leading_preamble(book_root, target_dir, content)
+    merge_leading_preamble(
+        book_root,
+        target_dir,
+        content,
+        spans[0].heading_level,
+    )
 
     if not dry_run and archive_original:
         removed_dir = book_root / ".removed"
@@ -358,8 +440,8 @@ def split_directory_chapter(
         sub_id = f"{chapter_id}.{idx:0{sub_width}d}"
         display_title = clean_title(span.raw_title)
         safe_title = sanitize_dirname(span.raw_title)
-        raw_body = normalize_sec_body(span.body)
-        clean_body = shift_sub_headings(raw_body)
+        raw_body = normalize_sec_body(span.body, span.heading_level)
+        clean_body = renumber_sub_headings(raw_body)
         summary = extract_summary(display_title, clean_body)
 
         raw_file_name = f"{sub_id}_{safe_title}.md"
@@ -489,12 +571,12 @@ def update_parent_index_with_files(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="按 '##' 二级标题拆分章节目录的编号索引文件，或拆分章节 Markdown 文件到同名目录"
+        description="按适用的 Markdown 标题层级拆分章节索引或 Markdown 文件"
     )
     parser.add_argument("chapter_id", help="章节号，例如 1.1.1 或 2.1.4")
     parser.add_argument("--dry-run", action="store_true", help="仅预览将创建的目录与文件，不实际写入")
     parser.add_argument("--force", action="store_true", help="若目标编号索引文件已存在则覆盖")
-    parser.add_argument("--keep-source", action="store_true", help="保留父索引文件中已被拆分的 '##' 片段")
+    parser.add_argument("--keep-source", action="store_true", help="保留父索引文件中已拆分的标题片段")
     parser.add_argument("--root", default=".", help="递归查找章节目录的根路径（默认: 当前目录）")
 
     args = parser.parse_args()

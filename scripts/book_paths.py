@@ -6,7 +6,7 @@ import os
 import re
 from pathlib import Path
 
-from index_paths import is_index_marker_name
+from index_paths import is_contents_marker_name, is_index_marker_name
 
 
 SECTION_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:_|$)")
@@ -36,13 +36,8 @@ def find_book_root(start: Path) -> Path:
         has_legacy_contents = (
             not inside_auxiliary
             and any(
-                (current / name).is_file()
-                for name in (
-                    "目录.md",
-                    "contents.md",
-                    "0_CONTENTS.md",
-                    "0_大纲.md",
-                )
+                path.is_file() and is_contents_marker_name(path.name)
+                for path in current.iterdir()
             )
         )
         if has_metadata_contents or has_legacy_contents:

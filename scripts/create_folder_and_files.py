@@ -12,7 +12,9 @@ from pathlib import Path
 from typing import Any
 
 from index_paths import (
+    is_contents_marker_name,
     is_index_marker_name,
+    metadata_contents_path,
     metadata_index_path,
 )
 
@@ -315,6 +317,11 @@ def has_chinese_text(data: dict[str, Any]) -> bool:
 
 
 def contents_index_path(book_root: Path, chinese: bool) -> Path:
+    if any(
+        path.is_file() and is_contents_marker_name(path.name)
+        for path in book_root.iterdir()
+    ):
+        return metadata_contents_path(book_root)
     return book_root / ("0_大纲.md" if chinese else "0_CONTENTS.md")
 
 
@@ -343,12 +350,7 @@ def create_json_markdown_files(raw_node: dict[str, Any], parent: Path) -> None:
         filename = Path(filename).name
         if filename and filename.lower().endswith(".md"):
             if (
-                filename.lower() not in {
-                    "目录.md",
-                    "contents.md",
-                    "0_contents.md",
-                    "0_大纲.md",
-                }
+                not is_contents_marker_name(filename)
                 and not is_index_marker_name(filename)
             ):
                 create_markdown_file(parent / filename)

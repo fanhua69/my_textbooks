@@ -32,6 +32,7 @@ from book_paths import discover_book_roots
 from change_folder_to_file import change_folders_to_files
 from index_paths import (
     index_filename,
+    is_contents_marker_name,
     is_index_marker_name,
     metadata_directory,
     migrate_indexes_to_metadata,
@@ -39,12 +40,6 @@ from index_paths import (
 
 
 NUMBERED_NAME_RE = re.compile(r"^(\d+(?:\.\d+)*)[_\s]+(.+)$")
-CONTAINER_FILES = {
-    "目录.md",
-    "contents.md",
-    "0_CONTENTS.md",
-    "0_大纲.md",
-}
 
 
 def number_parts(number: str) -> list[int]:
@@ -91,7 +86,7 @@ def collect_renames(root: Path) -> list[tuple[Path, Path]]:
             or (
                 path.is_file()
                 and path.suffix.lower() == ".md"
-                and path.name not in CONTAINER_FILES
+                and not is_contents_marker_name(path.name)
                 and not is_index_marker_name(path.name)
                 and not path.name.startswith(".")
             )
@@ -105,7 +100,7 @@ def collect_renames(root: Path) -> list[tuple[Path, Path]]:
             if parent_number:
                 target_number = f"{parent_number}.{index:0{number_width}d}"
             else:
-                target_number = str(index)
+                target_number = f"{index:0{number_width}d}"
 
             if entry.is_dir():
                 target_name = f"{target_number}_{suffix}"
@@ -116,6 +111,20 @@ def collect_renames(root: Path) -> list[tuple[Path, Path]]:
                 target_name = f"{target_number}_{suffix}.md"
                 target = target_parent / target_name
                 renames.append((entry, target))
+
+        if parent == root:
+            for entry in parent.iterdir():
+                parts = entry.name.split("_", 1)
+                if (
+                    entry.is_file()
+                    and len(parts) == 2
+                    and parts[0].isdigit()
+                    and is_contents_marker_name(entry.name)
+                ):
+                    suffix = parts[1]
+                    target = target_parent / f"{0:0{number_width}d}_{suffix}"
+                    if entry != target:
+                        renames.append((entry, target))
 
     visit(root, root, None)
     return renames
@@ -142,6 +151,14 @@ def rename_safely(
     if dry_run:
         print("\n预览完成，未修改磁盘。")
         return
+
+    sources = {old for old, _ in actual}
+    targets = [target for _, target in actual]
+    if len(targets) != len(set(targets)):
+        raise FileExistsError("多个文件或目录映射到同一个重命名目标")
+    for target in targets:
+        if target.exists() and target not in sources:
+            raise FileExistsError(f"重命名目标已存在: {target}")
 
     # Use temporary names so swaps and conflicts cannot overwrite one another.
     temp_paths: dict[Path, Path] = {}
