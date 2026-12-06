@@ -8,6 +8,7 @@ import os
 import re
 import sys
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from urllib.parse import quote
 
@@ -20,6 +21,7 @@ from index_paths import (
     metadata_directory,
     migrate_indexes_to_metadata,
 )
+from markdown_titles import markdown_title_text
 
 
 NUMBER_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(?:[\s._-]+(.*))?$")
@@ -55,7 +57,7 @@ class Section:
     children: list[Section] = field(default_factory=list)
     markdown_path: Path | None = None
 
-    @property
+    @cached_property
     def index_path(self) -> Path:
         if self.markdown_path is not None:
             return self.markdown_path
@@ -78,6 +80,13 @@ class Section:
         if match and match.group(2):
             return match.group(2).strip()
         return self.clean_name
+
+
+@dataclass(frozen=True)
+class MarkdownState:
+    original: str
+    title: str
+    has_concrete_content: bool
 
 
 def parse_num_tuple(number: str) -> tuple[int, ...]:
@@ -149,10 +158,12 @@ def iter_sections(section: Section):
         yield from iter_sections(child)
 
 
-def title_of(section: Section) -> str:
+def title_of(section: Section, text: str | None = None) -> str:
     raw_title = ""
-    if section.index_path.is_file():
-        for line in section.index_path.read_text(encoding="utf-8").splitlines():
+    if text is None and section.index_path.is_file():
+        text = section.index_path.read_text(encoding="utf-8")
+    if text is not None:
+        for line in text.splitlines():
             match = H1.match(line)
             if match:
                 raw_title = match.group(1).strip()
@@ -175,11 +186,11 @@ def display_title_text(title: str) -> str:
         char.isspace() for char in title
     ):
         title = " ".join(words)
-    return " ".join(title.replace("_", " ").split())
+    return markdown_title_text(title)
 
 
-def normalized_title(section: Section) -> str:
-    title = title_of(section)
+def normalized_title(section: Section, text: str | None = None) -> str:
+    title = title_of(section, text)
     number = section.section_number
     if number:
         title = re.sub(r"^\d+(?:\.\d+)*[\s._-]+", "", title).strip()
@@ -206,10 +217,7 @@ def relative_link(source: Section, target: Section) -> str:
 def sibling_section(section: Section, offset: int) -> Section | None:
     current = section
     while current.parent is not None:
-        siblings = sorted(
-            current.parent.children,
-            key=lambda sibling: sort_key(sibling.name),
-        )
+        siblings = current.parent.children
         position = next(
             (index for index, sibling in enumerate(siblings) if sibling is current),
             -1,
@@ -260,13 +268,7 @@ def strip_generated_sections(text: str) -> str:
     return "\n".join(result).rstrip() + "\n"
 
 
-def has_concrete_content(section: Section) -> bool:
-    if not section.index_path.is_file():
-        return False
-
-    text = strip_generated_sections(
-        section.index_path.read_text(encoding="utf-8")
-    )
+def has_concrete_content_text(text: str) -> bool:
     h1_removed = False
 
     for line in text.splitlines():
@@ -281,23 +283,65 @@ def has_concrete_content(section: Section) -> bool:
     return False
 
 
+def has_concrete_content(
+    section: Section,
+    text: str | None = None,
+) -> bool:
+    if text is None:
+        if not section.index_path.is_file():
+            return False
+        text = section.index_path.read_text(encoding="utf-8")
+    return has_concrete_content_text(strip_generated_sections(text))
+
+
 def content_tree_lines(
     section: Section,
     root: Section,
     depth: int = 0,
     include_empty_section: bool = False,
+    scan_progress: list[int] | None = None,
+    part_number: str | None = None,
+    states: dict[int, MarkdownState] | None = None,
+    titles: dict[int, str] | None = None,
 ) -> list[str]:
-    section_has_content = has_concrete_content(section)
+    if scan_progress is not None:
+        scan_progress[0] += 1
+        if scan_progress[0] % 10 == 0:
+            print(
+                f"第{part_number}部分已检索 {scan_progress[0]} 个目录或 Markdown 文件...",
+                flush=True,
+            )
+
+    state = states.get(id(section)) if states is not None else None
+    section_has_content = (
+        state.has_concrete_content
+        if state is not None
+        else has_concrete_content(section)
+    )
     child_lines: list[str] = []
     for child in section.children:
-        child_lines.extend(content_tree_lines(child, root, depth + 1))
+        child_lines.extend(
+            content_tree_lines(
+                child,
+                root,
+                depth + 1,
+                scan_progress=scan_progress,
+                part_number=part_number,
+                states=states,
+                titles=titles,
+            )
+        )
 
     if not section_has_content and section.markdown_path is not None:
         return []
     if not section_has_content and not child_lines and not include_empty_section:
         return []
 
-    label = normalized_title(section)
+    label = (
+        titles[id(section)]
+        if titles is not None
+        else normalized_title(section)
+    )
     if section_has_content:
         label = f"[{label}]({relative_link(root, section)})"
     lines = [f"{'  ' * depth}- {label}"]
@@ -305,12 +349,23 @@ def content_tree_lines(
     return lines
 
 
-def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
-    original = (
-        section.index_path.read_text(encoding="utf-8")
-        if section.index_path.is_file()
-        else ""
-    )
+def rebuild_markdown(
+    section: Section,
+    root: Section,
+    titles: dict[int, str] | None = None,
+    states: dict[int, MarkdownState] | None = None,
+    state: MarkdownState | None = None,
+) -> tuple[str, bool]:
+    if state is None:
+        original = (
+            section.index_path.read_text(encoding="utf-8")
+            if section.index_path.is_file()
+            else ""
+        )
+        title = normalized_title(section, original)
+    else:
+        original = state.original
+        title = state.title
     base = strip_generated_sections(original)
     base_lines = base.splitlines()
 
@@ -331,7 +386,6 @@ def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
     while content_lines and not content_lines[-1].strip():
         content_lines.pop()
 
-    title = normalized_title(section)
     lines = [f"# {title}", ""]
     if not has_existing_intro:
         lines.extend([f"**介绍**: {normalized_intro(title)}", ""])
@@ -339,12 +393,15 @@ def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
         lines.extend(content_lines)
         lines.append("")
 
-    flat = list(iter_sections(root))
     previous = sibling_section(section, -1)
     following = sibling_section(section, 1)
     parent = section.parent
 
-    titles = {id(node): normalized_title(node) for node in flat}
+    if titles is None:
+        titles = {
+            id(node): normalized_title(node)
+            for node in iter_sections(root)
+        }
 
     if section.children:
         lines.extend(["", "## 目录", ""])
@@ -356,9 +413,24 @@ def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
 
     if section.directory == section.book_root:
         lines.extend(["", "## 当前存在的内容目录", ""])
-        for child in section.children:
+        for index, child in enumerate(section.children, start=1):
+            part_number = child.section_number or f"{index:02d}"
+            print(f"正在检索第{part_number}部分......", flush=True)
+            scan_progress = [0]
             lines.extend(
-                content_tree_lines(child, section, include_empty_section=True)
+                content_tree_lines(
+                    child,
+                    section,
+                    include_empty_section=True,
+                    scan_progress=scan_progress,
+                    part_number=part_number,
+                    states=states,
+                    titles=titles,
+                )
+            )
+            print(
+                f"第{part_number}部分检索完成（共 {scan_progress[0]} 项）",
+                flush=True,
             )
 
     lines.extend(["", "---", "", "## 导航", ""])
@@ -432,11 +504,54 @@ def main() -> int:
 
     root = discover(root_path)
     sections = list(all_markdown_sections(root))
+    progress_interval = max(1, (len(sections) + 19) // 20)
+    print(f"正在读取并分析 {len(sections)} 个 Markdown 文件...", flush=True)
+    titles: dict[int, str] = {}
+    states: dict[int, MarkdownState] = {}
+    for index, section in enumerate(sections, start=1):
+        original = section.index_path.read_text(encoding="utf-8")
+        base = strip_generated_sections(original)
+        state = MarkdownState(
+            original=original,
+            title=normalized_title(section, original),
+            has_concrete_content=has_concrete_content_text(base),
+        )
+        states[id(section)] = state
+        titles[id(section)] = state.title
+        if (
+            index == 1
+            or index % progress_interval == 0
+            or index == len(sections)
+        ):
+            display = section.index_path.relative_to(root_path).as_posix()
+            print(
+                f"正在分析 Markdown（{index}/{len(sections)}）：{display}",
+                flush=True,
+            )
     changed_count = 0
 
-    for section in sections:
-        rebuilt, changed = rebuild_markdown(section, root)
+    print(
+        f"正在使用缓存生成并比较 {len(sections)} 个 Markdown 文件的导航...",
+        flush=True,
+    )
+    for index, section in enumerate(sections, start=1):
         display = section.index_path.relative_to(root_path).as_posix()
+        if (
+            index == 1
+            or index % progress_interval == 0
+            or index == len(sections)
+        ):
+            print(
+                f"正在生成导航（{index}/{len(sections)}）：{display}",
+                flush=True,
+            )
+        rebuilt, changed = rebuild_markdown(
+            section,
+            root,
+            titles,
+            states,
+            states[id(section)],
+        )
         if not changed:
             continue
         changed_count += 1
@@ -444,7 +559,7 @@ def main() -> int:
         section.index_path.write_text(rebuilt, encoding="utf-8")
 
     print(
-        f"\n共检查 {len(sections)} 个 Markdown 文件："
+        f"\n共处理 {len(sections)} 个 Markdown 文件："
         f"需要重建 {changed_count} 个"
     )
     print("已统一重建目录和前后上级导航")

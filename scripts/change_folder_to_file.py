@@ -18,15 +18,31 @@ from index_paths import (
 CONTAINER_INDEX_NAMES = {"目录.md", "contents.md"}
 
 
-def find_leaf_index_directories(root: Path) -> list[Path]:
+def find_leaf_index_directories(
+    root: Path,
+    *,
+    show_progress: bool = False,
+) -> list[Path]:
     """Return leaves with only index files and a central or local index."""
     candidates: list[Path] = []
 
     def raise_walk_error(error: OSError) -> None:
         raise error
 
-    for directory, subdirectories, _ in os.walk(root, onerror=raise_walk_error):
+    scanned_directories = 0
+    for directory, subdirectories, filenames in os.walk(
+        root,
+        onerror=raise_walk_error,
+    ):
+        scanned_directories += 1
+        if show_progress and scanned_directories % 50 == 0:
+            relative = Path(directory).relative_to(root).as_posix() or "."
+            print(
+                f"已检查 {scanned_directories} 个目录（当前：{relative}）...",
+                flush=True,
+            )
         directory_path = Path(directory)
+        existing_subdirectories = tuple(subdirectories)
         subdirectories[:] = [
             name
             for name in subdirectories
@@ -36,32 +52,24 @@ def find_leaf_index_directories(root: Path) -> list[Path]:
         if directory_path == root:
             continue
 
-        entries = list(directory_path.iterdir())
         index_path = metadata_index_path(root, directory_path)
-        non_index_entries = [
-            entry
-            for entry in entries
-            if not (
-                entry.is_file()
-                and not entry.is_symlink()
-                and (
-                    is_index_marker_name(entry.name)
-                    or entry.name in CONTAINER_INDEX_NAMES
-                )
+        has_non_index_entries = bool(existing_subdirectories)
+        has_local_index = False
+        for filename in filenames:
+            path = directory_path / filename
+            is_local_index = (
+                is_index_marker_name(filename)
+                or filename in CONTAINER_INDEX_NAMES
             )
-        ]
-        has_local_index = any(
-            entry.is_file()
-            and not entry.is_symlink()
-            and (
-                is_index_marker_name(entry.name)
-                or entry.name in CONTAINER_INDEX_NAMES
-            )
-            for entry in entries
-        )
+            if path.is_symlink():
+                has_non_index_entries = True
+            elif path.is_file() and is_local_index:
+                has_local_index = True
+            else:
+                has_non_index_entries = True
         if (
             not subdirectories
-            and not non_index_entries
+            and not has_non_index_entries
             and (
                 (index_path.is_file() and not index_path.is_symlink())
                 or has_local_index
@@ -72,15 +80,21 @@ def find_leaf_index_directories(root: Path) -> list[Path]:
     return sorted(candidates)
 
 
-def change_folders_to_files(root: Path, dry_run: bool = False) -> int:
+def change_folders_to_files(
+    root: Path,
+    dry_run: bool = False,
+    *,
+    skip_index_migration: bool = False,
+) -> int:
     """Move eligible numbered index files to their parent and remove their directories."""
     root = root.resolve()
     if not root.is_dir():
         raise NotADirectoryError(f"Book root not found: {root}")
 
-    if not dry_run:
+    if not dry_run and not skip_index_migration:
         migrate_indexes_to_metadata(root)
-    candidates = find_leaf_index_directories(root)
+    print("正在扫描可转换的叶子目录...", flush=True)
+    candidates = find_leaf_index_directories(root, show_progress=True)
     blocked = 0
     moved = 0
 

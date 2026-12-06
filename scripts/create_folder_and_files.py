@@ -17,6 +17,7 @@ from index_paths import (
     metadata_contents_path,
     metadata_index_path,
 )
+from markdown_titles import markdown_title_text
 
 
 def safe_component(value: str) -> str:
@@ -301,8 +302,7 @@ def numbered_slug(node: dict[str, Any], number: str) -> str:
 def pretty_title(raw: str) -> str:
     title = raw.strip()
     title = re.sub(r"^\d+(?:\.\d+)*[_\s]+", "", title)
-    title = re.sub(r"\s+", " ", title)
-    return title.replace("_", " ")
+    return markdown_title_text(title)
 
 
 def has_chinese_text(data: dict[str, Any]) -> bool:
@@ -372,7 +372,13 @@ def create_outline(
         if children:
             child_dir = parent / slug
             child_dir.mkdir(parents=True, exist_ok=True)
-            create_markdown_file(metadata_index_path(book_root, child_dir, chinese=chinese))
+            index_path = metadata_index_path(
+                book_root,
+                child_dir,
+                chinese=chinese,
+            )
+            title = f"{number} {pretty_title(child['title'])}"
+            create_markdown_file(index_path, title)
             create_json_markdown_files(child, child_dir)
             create_outline(children, child_dir, number, book_root, chinese)
         else:

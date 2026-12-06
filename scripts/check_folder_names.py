@@ -68,14 +68,20 @@ def sort_siblings(entries: list[Path]) -> list[Path]:
     return sorted(entries, key=key)
 
 
-def collect_renames(root: Path) -> list[tuple[Path, Path]]:
+def collect_renames(
+    root: Path,
+    *,
+    show_progress: bool = False,
+) -> list[tuple[Path, Path]]:
     renames: list[tuple[Path, Path]] = []
+    scanned_entries = 0
 
     def visit(
         parent: Path,
         target_parent: Path,
         parent_number: str | None,
     ) -> None:
+        nonlocal scanned_entries
         entries = [
             path
             for path in parent.iterdir()
@@ -97,6 +103,13 @@ def collect_renames(root: Path) -> list[tuple[Path, Path]]:
         number_width = len(str(len(ordered)))
 
         for index, entry in enumerate(ordered, start=1):
+            scanned_entries += 1
+            if show_progress and scanned_entries % 100 == 0:
+                location = parent.relative_to(root).as_posix() or "."
+                print(
+                    f"已分析 {scanned_entries} 个目录/文件（当前：{location}）...",
+                    flush=True,
+                )
             _, suffix = parse_directory(entry)
             suffix = suffix.replace(" ", "_")
             if parent_number:
@@ -269,13 +282,27 @@ def main() -> int:
     for root in roots:
         print(f"检查书籍根目录: {root}")
         try:
-            renames = collect_renames(root)
+            print("正在扫描目录并计算规范编号...", flush=True)
+            renames = collect_renames(root, show_progress=True)
             directory_targets = {
                 old: target for old, target in renames if old.is_dir()
             }
+            pending_count = sum(old != target for old, target in renames)
+            print(
+                f"目录扫描完成：分析 {len(renames)} 项，"
+                f"需要重命名 {pending_count} 项。",
+                flush=True,
+            )
+            print("正在应用目录和文件编号...", flush=True)
             rename_safely(renames, args.dry_run)
+            print("正在整理目录索引...", flush=True)
             normalize_index_files(root, args.dry_run, directory_targets)
-            result = change_folders_to_files(root, dry_run=args.dry_run)
+            print("正在检查可转换的叶子目录...", flush=True)
+            result = change_folders_to_files(
+                root,
+                dry_run=args.dry_run,
+                skip_index_migration=True,
+            )
             if result:
                 return result
         except OSError as exc:
