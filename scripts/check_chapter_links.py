@@ -43,8 +43,8 @@ TOC_HEADINGS = {
 }
 NAV_HEADINGS = {"导航"}
 NAV_LINE = re.compile(
-    r"^\s*(?:[-*+]\s*)?(?:⬅️|➡️|⬆️|⏺️|<span[^>]*>\s*(?:⟵|⟶)\s*</span>|⟵|⟶|⤴|←|→|↑|•)?\s*"
-    r"(?:前一节|上一节|当前节|后一节|下一节|上一层|返回上级)\s*[：:]"
+    r"^\s*(?:[-*+]\s*)?(?:⬅️|➡️|⬆️|⏺️|⤴️|↕️|<span[^>]*>\s*(?:⟵|⟶)\s*</span>|⟵|⟶|⤴|←|→|↑|•)?\s*"
+    r"(?:前一节|上一节|当前节|后一节|下一节|上一层|返回上级|返回最高层|教材名称)\s*[：:]"
 )
 
 
@@ -194,7 +194,16 @@ def normalized_title(section: Section, text: str | None = None) -> str:
     title = title_of(section, text)
     number = section.section_number
     if number:
-        title = re.sub(r"^\d+(?:\.\d+)*[\s._-]+", "", title).strip()
+        title = re.sub(
+            rf"^{re.escape(number)}(?:[\s._-]+)?",
+            "",
+            title,
+        ).strip()
+        title = re.sub(
+            r"^\d+[\s._-]+",
+            "",
+            title,
+        ).strip()
         return f"{number} {display_title_text(title)}".strip()
 
     title = re.sub(r"^\d+(?:\.\d+)*[\s._-]+", "", title).strip()
@@ -231,7 +240,7 @@ def sibling_section(section: Section, offset: int) -> Section | None:
     return None
 
 
-def strip_generated_sections(text: str) -> str:
+def strip_navigation_section(text: str) -> str:
     lines = text.splitlines()
     result: list[str] = []
     index = 0
@@ -240,10 +249,31 @@ def strip_generated_sections(text: str) -> str:
         line = lines[index]
         heading = H2.match(line)
 
-        if heading and (
-            heading.group(1).strip() in TOC_HEADINGS
-            or heading.group(1).strip() in NAV_HEADINGS
-        ):
+        if heading and heading.group(1).strip() in NAV_HEADINGS:
+            index += 1
+            while index < len(lines):
+                next_heading = H2.match(lines[index])
+                if next_heading:
+                    break
+                index += 1
+            continue
+
+        result.append(line)
+        index += 1
+
+    return "\n".join(result)
+
+
+def strip_generated_sections(text: str) -> str:
+    lines = strip_navigation_section(text).splitlines()
+    result: list[str] = []
+    index = 0
+
+    while index < len(lines):
+        line = lines[index]
+        heading = H2.match(line)
+
+        if heading and heading.group(1).strip() in TOC_HEADINGS:
             index += 1
             while index < len(lines):
                 next_heading = H2.match(lines[index])
@@ -458,6 +488,14 @@ def rebuild_markdown(
             f"⬆️ 返回上级：[{titles[id(parent)]}]"
             f"({relative_link(section, parent)})"
         )
+
+    root_link = relative_link(section, root)
+    lines.append(
+        f"⤴️ 返回最高层：[{titles[id(root)]}]({root_link})"
+    )
+    lines.append(
+        f"↕️ 教材名称：[{titles[id(root)]}]({root_link})"
+    )
 
     rebuilt = "\n".join(lines).rstrip() + "\n"
     return rebuilt, rebuilt != original
