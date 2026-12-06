@@ -9,6 +9,54 @@ _STD_QUALIFIED_IDENTIFIER = re.compile(
     r"std::\s*[A-Za-z_]\w*(?:::[A-Za-z_]\w*)*"
 )
 _THREAD_COLON = re.compile(r":(?=thread:)", re.IGNORECASE)
+_ENGLISH_PARENTHETICAL = re.compile(r"([^（）()]*)\s*[（(]([^（）()]*)[）)]")
+
+
+def strip_english_parentheticals(title: str) -> str:
+    def replace(match: re.Match[str]) -> str:
+        prefix, parenthetical = match.groups()
+        has_chinese_prefix = re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", prefix)
+        has_english = re.search(r"[A-Za-z]", parenthetical)
+        if has_chinese_prefix and has_english:
+            return prefix.rstrip()
+        has_chinese_parenthetical = re.search(
+            r"[\u3400-\u4dbf\u4e00-\u9fff]",
+            parenthetical,
+        )
+        if has_chinese_parenthetical and not has_chinese_prefix:
+            number_prefix = re.match(
+                r"^\s*\d+(?:[.．]\d+)*(?:[\s._-]+)?",
+                prefix,
+            )
+            return (
+                f"{number_prefix.group(0) if number_prefix else ''}"
+                f"{parenthetical.strip()}"
+            )
+        return match.group(0)
+
+    return _ENGLISH_PARENTHETICAL.sub(replace, title)
+
+
+def strip_english_from_markdown_headings(content: str) -> str:
+    lines = content.splitlines(keepends=True)
+    in_code = False
+
+    for index, line in enumerate(lines):
+        body = line.rstrip("\r\n")
+        if body.lstrip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        match = re.match(r"^(\s*#{1,6}\s+)(.*)$", body)
+        if match:
+            prefix, title = match.groups()
+            ending = line[len(body) :]
+            lines[index] = (
+                f"{prefix}{strip_english_parentheticals(title)}{ending}"
+            )
+
+    return "".join(lines)
 
 
 def markdown_title_text(value: str) -> str:

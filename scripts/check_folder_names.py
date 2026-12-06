@@ -37,6 +37,10 @@ from index_paths import (
     metadata_directory,
     migrate_indexes_to_metadata,
 )
+from markdown_titles import (
+    strip_english_from_markdown_headings,
+    strip_english_parentheticals,
+)
 
 
 NUMBERED_NAME_RE = re.compile(r"^(\d+(?:\.\d+)*)[_\s]+(.+)$")
@@ -53,9 +57,56 @@ def parse_directory(directory: Path) -> tuple[str | None, str]:
         name = name[:-3]
     match = NUMBERED_NAME_RE.match(name)
     if not match:
-        return None, name
+        return None, strip_english_parentheticals(name)
     suffix = LEADING_NUMBER_PREFIXES_RE.sub("", match.group(2))
+    suffix = strip_english_parentheticals(suffix)
     return match.group(1), suffix
+
+
+def normalize_markdown_titles(root: Path, dry_run: bool) -> tuple[int, int]:
+    processed = 0
+    changed = 0
+    print("正在检查 Markdown 标题中的中英文括号...", flush=True)
+
+    for directory, subdirectories, filenames in os.walk(root):
+        subdirectories[:] = [
+            name
+            for name in subdirectories
+            if name == ".meta" or not name.startswith(".")
+        ]
+        for filename in filenames:
+            path = Path(directory) / filename
+            if (
+                path.suffix.lower() != ".md"
+                or path.name.startswith(".")
+                or path.is_symlink()
+            ):
+                continue
+            processed += 1
+            if processed % 100 == 0:
+                relative = path.relative_to(root).as_posix()
+                print(
+                    f"已检查 {processed} 个 Markdown 标题（当前：{relative}）...",
+                    flush=True,
+                )
+            original = path.read_text(encoding="utf-8")
+            normalized = strip_english_from_markdown_headings(original)
+            if normalized == original:
+                continue
+            changed += 1
+            relative = path.relative_to(root).as_posix()
+            if dry_run:
+                print(f"  [预览标题] {relative}")
+            else:
+                path.write_text(normalized, encoding="utf-8")
+                print(f"  已精简标题: {relative}")
+
+    print(
+        f"标题检查完成：检查 {processed} 个 Markdown 文件，"
+        f"{'将更新' if dry_run else '已更新'} {changed} 个文件。",
+        flush=True,
+    )
+    return processed, changed
 
 
 def sort_siblings(entries: list[Path]) -> list[Path]:
@@ -297,6 +348,7 @@ def main() -> int:
             rename_safely(renames, args.dry_run)
             print("正在整理目录索引...", flush=True)
             normalize_index_files(root, args.dry_run, directory_targets)
+            normalize_markdown_titles(root, args.dry_run)
             print("正在检查可转换的叶子目录...", flush=True)
             result = change_folders_to_files(
                 root,

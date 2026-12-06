@@ -21,7 +21,7 @@ from index_paths import (
     metadata_directory,
     migrate_indexes_to_metadata,
 )
-from markdown_titles import markdown_title_text
+from markdown_titles import markdown_title_text, strip_english_parentheticals
 
 
 NUMBER_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(?:[\s._-]+(.*))?$")
@@ -173,6 +173,7 @@ def title_of(section: Section, text: str | None = None) -> str:
         raw_title = section.section_title_text or section.clean_name
 
     raw_title = re.sub(r"^\d+(?:\.\d+)*(?:[\s._-]+)?", "", raw_title).strip()
+    raw_title = strip_english_parentheticals(raw_title)
     if section.section_number and raw_title:
         return f"{section.section_number} {raw_title}"
     if section.section_number:

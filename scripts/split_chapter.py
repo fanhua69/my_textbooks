@@ -14,6 +14,10 @@ from index_paths import (
     metadata_index_path,
     migrate_indexes_to_metadata,
 )
+from markdown_titles import (
+    strip_english_from_markdown_headings,
+    strip_english_parentheticals,
+)
 
 
 EXCLUDED_SECTION_TITLES = {
@@ -83,8 +87,69 @@ def clean_title(name: str) -> str:
     cleaned = re.sub(r"^\d+\\?[.．、]\s*", "", cleaned)
     cleaned = _strip_outer_emphasis(cleaned)
     cleaned = re.sub(r"^[零〇一二三四五六七八九十百千万两]+[.．、]\s*", "", cleaned)
+    cleaned = strip_english_parentheticals(cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
+
+
+def normalized_section_title(title: str) -> str:
+    title = re.sub(
+        r"^\s*\d+(?:[.．]\d+)*(?:[.．、])?(?=\s|$)\s*",
+        "",
+        title,
+    )
+    return clean_title(title)
+
+
+def is_navigation_title(title: str) -> bool:
+    cleaned = normalized_section_title(title)
+    cleaned = re.sub(
+        r"\s*[（(]\s*(?:navigation|导航)\s*[）)]\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned.casefold() in {"导航", "navigation"}
+
+
+def is_excluded_section_title(title: str) -> bool:
+    return (
+        clean_title(title) in EXCLUDED_SECTION_TITLES
+        or is_navigation_title(title)
+    )
+
+
+def is_overview_title(title: str) -> bool:
+    cleaned = normalized_section_title(title)
+    cleaned = re.sub(
+        r"\s*[（(]\s*(?:overview|概述)\s*[）)]\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned.casefold() in {"概述", "overview"}
+
+
+def is_summary_title(title: str) -> bool:
+    cleaned = normalized_section_title(title)
+    cleaned = re.sub(
+        r"\s*[（(]\s*(?:summary|总结)\s*[）)]\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned.casefold() in {"总结", "summary"}
+
+
+def is_references_title(title: str) -> bool:
+    cleaned = normalized_section_title(title)
+    cleaned = re.sub(
+        r"\s*[（(]\s*(?:references|参考资料)\s*[）)]\s*$",
+        "",
+        cleaned,
+        flags=re.IGNORECASE,
+    )
+    return cleaned.casefold() in {"参考资料", "references"}
 
 
 def ensure_unique_span_titles(spans: list[SectionSpan]) -> list[SectionSpan]:
@@ -111,6 +176,40 @@ def trim_utf8_bytes(text: str, max_bytes: int = 180) -> str:
     if len(raw) <= max_bytes:
         return text
     return raw[:max_bytes].decode("utf-8", errors="ignore").rstrip()
+
+
+def strip_trailing_navigation_section(content: str) -> str:
+    lines = content.splitlines(keepends=True)
+    headings: list[tuple[int, int, str]] = []
+    in_code = False
+
+    for index, line in enumerate(lines):
+        stripped_line = line.rstrip("\r\n")
+        if stripped_line.lstrip().startswith("```"):
+            in_code = not in_code
+            continue
+        if in_code:
+            continue
+        match = re.match(r"^\s*(#{1,6})\s+(.+)$", stripped_line)
+        if match:
+            headings.append(
+                (index, len(match.group(1)), match.group(2).strip())
+            )
+
+    for heading_index, (line_index, level, title) in enumerate(
+        headings
+    ):
+        if not is_navigation_title(title):
+            continue
+        if any(
+            later_level <= level
+            for _, later_level, _ in headings[heading_index + 1 :]
+        ):
+            continue
+        prefix = "".join(lines[:line_index]).rstrip()
+        return f"{prefix}\n" if prefix else ""
+
+    return content
 
 
 def split_sections_with_spans(content: str) -> list[SectionSpan]:
@@ -140,17 +239,17 @@ def split_sections_with_spans(content: str) -> list[SectionSpan]:
         for heading in headings
         if heading[1] == 1
         and (first_h1 is None or heading[0] != first_h1[0])
-        and heading[2].strip() not in EXCLUDED_SECTION_TITLES
+        and not is_excluded_section_title(heading[2])
     ]
     if len(h1_sections) > 1:
         heading_level = 1
     elif any(
-        level == 2 and title.strip() not in EXCLUDED_SECTION_TITLES
+        level == 2 and not is_excluded_section_title(title)
         for _, level, title in headings
     ):
         heading_level = 2
     elif any(
-        level == 3 and title.strip() not in EXCLUDED_SECTION_TITLES
+        level == 3 and not is_excluded_section_title(title)
         for _, level, title in headings
     ):
         heading_level = 3
@@ -183,7 +282,7 @@ def split_sections_with_spans(content: str) -> list[SectionSpan]:
     section_spans = [
         span
         for span in raw_spans
-        if span.raw_title.strip() not in EXCLUDED_SECTION_TITLES
+        if not is_excluded_section_title(span.raw_title)
     ]
     if section_spans:
         return ensure_unique_span_titles(section_spans)
@@ -223,6 +322,45 @@ def normalize_sec_body(sec_body: str, heading_level: int = 2) -> str:
     return "\n".join(body_lines).strip()
 
 
+def demote_markdown_headings(text: str) -> str:
+    out_lines: list[str] = []
+    in_code = False
+
+    for line in text.splitlines():
+        stripped = line.lstrip()
+        if stripped.startswith("```"):
+            in_code = not in_code
+            out_lines.append(line)
+            continue
+        if not in_code:
+            match = re.match(r"^(\s*)(#{1,6})\s+(.*)$", line)
+            if match:
+                indent, hashes, title = match.groups()
+                level = min(len(hashes) + 1, 6)
+                out_lines.append(f"{indent}{'#' * level} {title}")
+                continue
+        out_lines.append(line)
+
+    return "\n".join(out_lines).strip()
+
+
+def append_references_to_summary(
+    summary_span: SectionSpan,
+    reference_spans: list[SectionSpan],
+) -> None:
+    for reference_span in reference_spans:
+        title = clean_title(reference_span.raw_title)
+        body = normalize_sec_body(
+            reference_span.body,
+            reference_span.heading_level,
+        )
+        body = demote_markdown_headings(body)
+        section = f"### {title}"
+        if body:
+            section = f"{section}\n\n{body}"
+        summary_span.body = f"{summary_span.body.rstrip()}\n\n{section}"
+
+
 def clean_heading_title(title: str) -> str:
     title = re.sub(
         r"^\s*\d+(?:[.．]\d+)*(?:[.．、])?(?=\s|$)\s*",
@@ -255,7 +393,7 @@ def renumber_sub_headings(text: str) -> str:
                     first_heading_level = original_level
 
                 cleaned_title = clean_heading_title(title)
-                if cleaned_title in EXCLUDED_SECTION_TITLES:
+                if is_excluded_section_title(cleaned_title):
                     out_lines.append(line)
                     continue
 
@@ -409,15 +547,39 @@ def split_directory_chapter(
     if not index_file.is_file():
         raise FileNotFoundError(f"错误: 未找到文件 '{index_file}'")
 
-    content = index_file.read_text(encoding="utf-8")
-    spans = split_sections_with_spans(content)
+    content = strip_trailing_navigation_section(
+        index_file.read_text(encoding="utf-8")
+    )
+    content = strip_english_from_markdown_headings(content)
+    all_spans = split_sections_with_spans(content)
+    overview_spans = [
+        span for span in all_spans if is_overview_title(span.raw_title)
+    ]
+    reference_spans = [
+        span for span in all_spans if is_references_title(span.raw_title)
+    ]
+    summary_span = next(
+        (span for span in all_spans if is_summary_title(span.raw_title)),
+        None,
+    )
+    if summary_span and reference_spans:
+        append_references_to_summary(summary_span, reference_spans)
+    spans = [
+        span
+        for span in all_spans
+        if not is_overview_title(span.raw_title)
+        and not (
+            summary_span is not None
+            and is_references_title(span.raw_title)
+        )
+    ]
     if not spans:
         return False, index_file
     merge_leading_preamble(
         book_root,
         target_dir,
         content,
-        spans[0].heading_level,
+        all_spans[0].heading_level,
     )
 
     if not dry_run and archive_original:
@@ -464,7 +626,12 @@ def split_directory_chapter(
         )
         sub_file_path.write_text(sub_markdown, encoding="utf-8")
 
-    updated_index = update_parent_index_with_files(content, spans, link_entries)
+    updated_index = update_parent_index_with_files(
+        content,
+        all_spans,
+        overview_spans,
+        link_entries,
+    )
     if dry_run:
         print(
             f"\n(--dry-run 模式：未写入任何文件，预览 {index_file.name} 如下)"
@@ -489,7 +656,8 @@ def split_file_chapter(
     keep_source: bool,
 ) -> tuple[bool, Path]:
     """Convert a Markdown file into a same-name directory, then split it."""
-    target_dir = source_file.with_name(source_file.stem)
+    target_name = strip_english_parentheticals(source_file.stem).strip()
+    target_dir = source_file.with_name(target_name)
     print(f"源文件: {source_file}")
     print(f"新建目录: {target_dir}")
 
@@ -498,7 +666,18 @@ def split_file_chapter(
         new_index = metadata_index_path(book_root, target_dir)
         print(f"  [{new_index}]")
         content = source_file.read_text(encoding="utf-8")
-        spans = split_sections_with_spans(content)
+        all_spans = split_sections_with_spans(content)
+        has_summary = any(
+            is_summary_title(span.raw_title) for span in all_spans
+        )
+        spans = [
+            span
+            for span in all_spans
+            if not is_overview_title(span.raw_title)
+            and not (
+                has_summary and is_references_title(span.raw_title)
+            )
+        ]
         if not spans:
             return False, target_dir
         print(f"共检测到 {len(spans)} 个可拆分片段:\n")
@@ -557,6 +736,7 @@ def split_directory_dry_run(
 def update_parent_index_with_files(
     content: str,
     spans: list[SectionSpan],
+    inline_spans: list[SectionSpan],
     link_entries: list[tuple[str, str, str]],
 ) -> str:
     lines = content.splitlines(keepends=True)
@@ -564,8 +744,13 @@ def update_parent_index_with_files(
     last_end = spans[-1].end_line
     prefix_text = "".join(lines[:first_start]).rstrip()
     suffix_text = "".join(lines[last_end:]).strip()
+    inline_text = "\n\n".join(span.body for span in inline_spans)
     links_block = build_file_links_block(link_entries)
-    parts = [p for p in (prefix_text, links_block, suffix_text) if p]
+    parts = [
+        part
+        for part in (prefix_text, inline_text, links_block, suffix_text)
+        if part
+    ]
     return "\n\n".join(parts) + "\n"
 
 
