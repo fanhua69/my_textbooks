@@ -30,11 +30,6 @@ INTRO_LINE = re.compile(
     r"\s*\*\*\s*(?:[：:]\s*.*)?$",
     re.IGNORECASE,
 )
-INTRO_CONTENT_LINE = re.compile(
-    r"^\s*\*\*\s*(?:介绍(?:\s*[（(]\s*Introduction\s*[）)])?|Introduction)"
-    r"\s*\*\*\s*[：:]\s*(.*?)\s*$",
-    re.IGNORECASE,
-)
 TOC_HEADINGS = {
     "小节索引",
     "目录",
@@ -272,7 +267,6 @@ def has_concrete_content(section: Section) -> bool:
     text = strip_generated_sections(
         section.index_path.read_text(encoding="utf-8")
     )
-    expected_intro = normalized_intro(normalized_title(section))
     h1_removed = False
 
     for line in text.splitlines():
@@ -280,14 +274,6 @@ def has_concrete_content(section: Section) -> bool:
             h1_removed = True
             continue
         if INTRO_LINE.match(line):
-            intro = INTRO_CONTENT_LINE.match(line)
-            if intro:
-                intro_text = display_title_text(
-                    normalized_intro(intro.group(1).strip())
-                ).casefold()
-                expected_text = display_title_text(expected_intro).casefold()
-                if intro_text and intro_text != expected_text:
-                    return True
             continue
         if line.strip():
             return True
