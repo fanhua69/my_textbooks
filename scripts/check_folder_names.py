@@ -40,6 +40,7 @@ from index_paths import (
 
 
 NUMBERED_NAME_RE = re.compile(r"^(\d+(?:\.\d+)*)[_\s]+(.+)$")
+LEADING_NUMBER_PREFIXES_RE = re.compile(r"^(?:\d+(?:\.\d+)*[_\s]+)+")
 
 
 def number_parts(number: str) -> list[int]:
@@ -53,7 +54,8 @@ def parse_directory(directory: Path) -> tuple[str | None, str]:
     match = NUMBERED_NAME_RE.match(name)
     if not match:
         return None, name
-    return match.group(1), match.group(2)
+    suffix = LEADING_NUMBER_PREFIXES_RE.sub("", match.group(2))
+    return match.group(1), suffix
 
 
 def sort_siblings(entries: list[Path]) -> list[Path]:

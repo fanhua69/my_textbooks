@@ -26,9 +26,24 @@ NUMBER_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(?:[\s._-]+(.*))?$")
 H1 = re.compile(r"^#\s+(.+?)\s*$")
 H2 = re.compile(r"^##\s+(.+?)\s*$")
 INTRO_LINE = re.compile(
-    r"^\s*(?:\*\*)?介绍(?:\*\*)?\s*[：:]\s*(.*?)\s*$"
+    r"^\s*\*\*\s*(?:介绍(?:\s*[（(]\s*Introduction\s*[）)])?|Introduction)"
+    r"\s*\*\*\s*(?:[：:]\s*.*)?$",
+    re.IGNORECASE,
 )
-TOC_HEADINGS = {"小节索引", "目录", "本节目录", "本章目录", "子目录", "子章节"}
+INTRO_CONTENT_LINE = re.compile(
+    r"^\s*\*\*\s*(?:介绍(?:\s*[（(]\s*Introduction\s*[）)])?|Introduction)"
+    r"\s*\*\*\s*[：:]\s*(.*?)\s*$",
+    re.IGNORECASE,
+)
+TOC_HEADINGS = {
+    "小节索引",
+    "目录",
+    "本节目录",
+    "本章目录",
+    "子目录",
+    "子章节",
+    "当前存在的内容目录",
+}
 NAV_HEADINGS = {"导航"}
 NAV_LINE = re.compile(
     r"^\s*(?:[-*+]\s*)?(?:⬅️|➡️|⬆️|⏺️|<span[^>]*>\s*(?:⟵|⟶)\s*</span>|⟵|⟶|⤴|←|→|↑|•)?\s*"
@@ -164,8 +179,8 @@ def display_title_text(title: str) -> str:
     if len(words) > 1 and all(word.strip() for word in words) and not any(
         char.isspace() for char in title
     ):
-        return " ".join(words)
-    return title
+        title = " ".join(words)
+    return " ".join(title.replace("_", " ").split())
 
 
 def normalized_title(section: Section) -> str:
@@ -250,6 +265,60 @@ def strip_generated_sections(text: str) -> str:
     return "\n".join(result).rstrip() + "\n"
 
 
+def has_concrete_content(section: Section) -> bool:
+    if not section.index_path.is_file():
+        return False
+
+    text = strip_generated_sections(
+        section.index_path.read_text(encoding="utf-8")
+    )
+    expected_intro = normalized_intro(normalized_title(section))
+    h1_removed = False
+
+    for line in text.splitlines():
+        if H1.match(line) and not h1_removed:
+            h1_removed = True
+            continue
+        if INTRO_LINE.match(line):
+            intro = INTRO_CONTENT_LINE.match(line)
+            if intro:
+                intro_text = display_title_text(
+                    normalized_intro(intro.group(1).strip())
+                ).casefold()
+                expected_text = display_title_text(expected_intro).casefold()
+                if intro_text and intro_text != expected_text:
+                    return True
+            continue
+        if line.strip():
+            return True
+
+    return False
+
+
+def content_tree_lines(
+    section: Section,
+    root: Section,
+    depth: int = 0,
+    include_empty_section: bool = False,
+) -> list[str]:
+    section_has_content = has_concrete_content(section)
+    child_lines: list[str] = []
+    for child in section.children:
+        child_lines.extend(content_tree_lines(child, root, depth + 1))
+
+    if not section_has_content and section.markdown_path is not None:
+        return []
+    if not section_has_content and not child_lines and not include_empty_section:
+        return []
+
+    label = normalized_title(section)
+    if section_has_content:
+        label = f"[{label}]({relative_link(root, section)})"
+    lines = [f"{'  ' * depth}- {label}"]
+    lines.extend(child_lines)
+    return lines
+
+
 def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
     original = (
         section.index_path.read_text(encoding="utf-8")
@@ -259,7 +328,7 @@ def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
     base = strip_generated_sections(original)
     base_lines = base.splitlines()
 
-    existing_intro: str | None = None
+    has_existing_intro = False
     content_lines: list[str] = []
     h1_removed = False
     for line in base_lines:
@@ -267,11 +336,8 @@ def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
         if h1_match and not h1_removed:
             h1_removed = True
             continue
-        intro_match = INTRO_LINE.match(line)
-        if intro_match:
-            if existing_intro is None:
-                existing_intro = intro_match.group(1).strip()
-            continue
+        if INTRO_LINE.match(line):
+            has_existing_intro = True
         content_lines.append(line)
 
     while content_lines and not content_lines[0].strip():
@@ -280,12 +346,9 @@ def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
         content_lines.pop()
 
     title = normalized_title(section)
-    intro = existing_intro
-    if intro is None or not intro:
-        intro = title
-    intro = normalized_intro(intro)
-
-    lines = [f"# {title}", "", f"**介绍**: {intro}", ""]
+    lines = [f"# {title}", ""]
+    if not has_existing_intro:
+        lines.extend([f"**介绍**: {normalized_intro(title)}", ""])
     if content_lines:
         lines.extend(content_lines)
         lines.append("")
@@ -303,6 +366,13 @@ def rebuild_markdown(section: Section, root: Section) -> tuple[str, bool]:
             label = titles[id(child)]
             lines.append(
                 f"- [{label}]({relative_link(section, child)})"
+            )
+
+    if section.directory == section.book_root:
+        lines.extend(["", "## 当前存在的内容目录", ""])
+        for child in section.children:
+            lines.extend(
+                content_tree_lines(child, section, include_empty_section=True)
             )
 
     lines.extend(["", "---", "", "## 导航", ""])

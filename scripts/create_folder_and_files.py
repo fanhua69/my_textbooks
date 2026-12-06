@@ -294,7 +294,7 @@ def node_slug(node: dict[str, Any], fallback: str) -> str:
 
 def numbered_slug(node: dict[str, Any], number: str) -> str:
     raw = node_slug(node, f"{number}_section")
-    suffix = re.sub(r"^\d+(?:\.\d+)*[_\s]+", "", raw)
+    suffix = re.sub(r"^(?:\d+(?:\.\d+)*[_\s]+)+", "", raw)
     return safe_component(f"{number}_{suffix}")
 
 

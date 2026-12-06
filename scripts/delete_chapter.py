@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
-"""Delete one section directory, then delegate numbering and link maintenance.
+"""Delete one section or a contiguous sibling range.
 
 用法:
     python delete_chapter.py "05.2.1"
+    python delete_chapter.py "05.2.1-05.2.3"  # 删除同级连续节
     python delete_chapter.py "05.2.1" --force          # 跳过确认
     python delete_chapter.py "05.2.1" --dry-run        # 只预览
 
 说明:
     - 可在教材目录内任意位置运行；脚本会向上查找教材目录标记文件
-    - 参数可以是纯编号 "05.2.1"，也可以是完整目录名 "05.2.1_xxx"
-    - 删除后由 check_folder_names.py 整理编号，再由 check_chapter_links.py 更新导航
+    - 参数可以是编号、完整节点名，或同级连续编号范围
+    - 本脚本只负责删除；后续整理由 shell 函数 dc 调用 cf 完成
 """
 
 from __future__ import annotations
@@ -17,12 +18,11 @@ from __future__ import annotations
 import argparse
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 from typing import Tuple
 
-from book_paths import find_book_root, find_section_entries
+from book_paths import find_book_root, find_section_entries, list_section_entries
 
 
 # ---------------------------------------------------------------------------
@@ -31,6 +31,8 @@ from book_paths import find_book_root, find_section_entries
 
 NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)_(.+)$")
 NUMBER_ONLY_RE = re.compile(r"^\d+(?:\.\d+)*$")
+NUMBER_PREFIX_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:_|$)")
+RANGE_RE = re.compile(r"^(\d+(?:\.\d+)*)-(\d+(?:\.\d+)*)$")
 
 
 def parse_slug(slug: str) -> Tuple[str, str]:
@@ -44,20 +46,74 @@ def parse_slug(slug: str) -> Tuple[str, str]:
     return m.group(1), m.group(2)
 
 
-def find_section_dir(textbook_root: Path, target_num: str) -> Path:
-    matches = [
-        path
-        for path, kind in find_section_entries(textbook_root, target_num)
-        if kind == "directory"
-    ]
+def find_section_entry(textbook_root: Path, target_num: str) -> tuple[Path, str]:
+    matches = find_section_entries(textbook_root, target_num)
     if not matches:
         raise FileNotFoundError(
-            f"在教材根目录 {textbook_root} 下找不到编号为 {target_num} 的目录。"
+            f"在教材根目录 {textbook_root} 下找不到编号为 {target_num} 的节点。"
         )
     if len(matches) > 1:
         paths = "\n".join(f"  {path}" for path in matches)
-        raise ValueError(f"编号 {target_num} 对应多个目录，无法确定目标:\n{paths}")
+        raise ValueError(f"编号 {target_num} 对应多个节点，无法确定目标:\n{paths}")
     return matches[0]
+
+
+def resolve_targets(
+    textbook_root: Path,
+    target: str,
+) -> tuple[str, list[tuple[Path, str]]]:
+    if "_" in target:
+        target_num, _ = parse_slug(target)
+    else:
+        target_num = target
+
+    range_match = RANGE_RE.fullmatch(target_num)
+    if range_match is None:
+        if not NUMBER_ONLY_RE.fullmatch(target_num):
+            raise ValueError(f"无法解析节编号: {target_num!r}")
+        return target_num, [find_section_entry(textbook_root, target_num)]
+
+    start_num, end_num = range_match.groups()
+    start_parts = tuple(int(part) for part in start_num.split("."))
+    end_parts = tuple(int(part) for part in end_num.split("."))
+    if len(start_parts) != len(end_parts) or start_parts[:-1] != end_parts[:-1]:
+        raise ValueError("范围两端必须是同一父级下的同级节。")
+    if start_parts[-1] > end_parts[-1]:
+        raise ValueError("范围起始编号不能大于结束编号。")
+
+    start_path, _ = find_section_entry(textbook_root, start_num)
+    end_path, _ = find_section_entry(textbook_root, end_num)
+    if start_path.parent != end_path.parent:
+        raise ValueError("范围两端必须位于同一父目录下。")
+
+    targets: list[tuple[int, Path, str]] = []
+    for path, kind in list_section_entries(start_path.parent):
+        name = path.name if kind == "directory" else path.stem
+        match = NUMBER_PREFIX_RE.match(name)
+        if match is None:
+            continue
+        parts = tuple(int(part) for part in match.group(1).split("."))
+        if (
+            len(parts) == len(start_parts)
+            and parts[:-1] == start_parts[:-1]
+            and start_parts[-1] <= parts[-1] <= end_parts[-1]
+        ):
+            targets.append((parts[-1], path, kind))
+
+    targets.sort(key=lambda item: (item[0], str(item[1])))
+    expected_number = start_parts[-1]
+    for number, _, _ in targets:
+        if number != expected_number:
+            missing = ".".join(map(str, (*start_parts[:-1], expected_number)))
+            raise ValueError(f"范围内编号不连续，找不到节 {missing}。")
+        expected_number += 1
+    if expected_number <= end_parts[-1]:
+        missing = ".".join(map(str, (*start_parts[:-1], expected_number)))
+        raise ValueError(f"范围内编号不连续，找不到节 {missing}。")
+
+    return f"{start_num}-{end_num}", [
+        (path, kind) for _, path, kind in targets
+    ]
 
 
 # ---------------------------------------------------------------------------
@@ -70,19 +126,14 @@ def delete_chapter(
     dry_run: bool = False,
     force: bool = False,
 ) -> bool:
-    """Delete the requested section directory; return whether deletion occurred."""
-    # 允许传入 "05.2.1" 或 "05.2.1_xxx"
-    if "_" in target_num:
-        target_num, _ = parse_slug(target_num)
-    if not NUMBER_ONLY_RE.fullmatch(target_num):
-        raise ValueError(f"无法解析节编号: {target_num!r}")
+    """Delete one section or a contiguous range; return whether deletion occurred."""
+    display_target, targets = resolve_targets(textbook_root, target_num)
 
     print(f"【删除】")
-    print(f"  目标编号 : {target_num}")
+    print(f"  目标编号 : {display_target}")
     print()
 
-    target_dir = find_section_dir(textbook_root, target_num)
-    parent_dir = target_dir.parent
+    parent_dir = targets[0][0].parent
     rel_parent = (
         parent_dir.relative_to(textbook_root)
         if parent_dir != textbook_root
@@ -90,11 +141,16 @@ def delete_chapter(
     )
     print(f"  父目录   : {rel_parent}")
 
-    print(f"  将删除   : {target_dir.name}")
-    print(f"  完整路径 : {target_dir}")
-
-    file_count = sum(1 for _ in target_dir.rglob("*") if _.is_file())
-    dir_count = sum(1 for _ in target_dir.rglob("*") if _.is_dir())
+    file_count = 0
+    dir_count = 0
+    for path, kind in targets:
+        print(f"  将删除   : {path.name}")
+        print(f"  完整路径 : {path}")
+        if kind == "directory":
+            file_count += sum(1 for child in path.rglob("*") if child.is_file())
+            dir_count += sum(1 for child in path.rglob("*") if child.is_dir())
+        else:
+            file_count += 1
     print(f"  包含     : {dir_count} 个子目录, {file_count} 个文件")
     print()
 
@@ -105,11 +161,17 @@ def delete_chapter(
             return False
 
     if dry_run:
-        print(f"  [DRY] 将删除目录树: {target_dir.name}")
+        for path, kind in targets:
+            node_type = "目录树" if kind == "directory" else "文件"
+            print(f"  [DRY] 将删除{node_type}: {path.name}")
         return False
 
-    shutil.rmtree(target_dir)
-    print(f"  已删除: {target_dir.name}")
+    for path, kind in targets:
+        if kind == "directory":
+            shutil.rmtree(path)
+        else:
+            path.unlink()
+        print(f"  已删除: {path.name}")
     return True
 
 
@@ -119,13 +181,16 @@ def delete_chapter(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="删除教材目录树中的某一节，并委托整理编号和链接",
+        description="删除教材中的一节或同级连续范围",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog=__doc__,
     )
     parser.add_argument(
         "number",
-        help='要删除的编号，如 "05.2.1" 或 "05.2.1_xxx"',
+        help=(
+            '要删除的编号，如 "05.2.1"、完整节点名 "05.2.1_xxx"，'
+            '或同级范围 "05.2.1-05.2.3"'
+        ),
     )
     parser.add_argument(
         "--force",
@@ -147,39 +212,12 @@ def main() -> int:
             dry_run=args.dry_run,
             force=args.force,
         )
-        if not deleted:
-            return 0
-
-        scripts_dir = Path(__file__).resolve().parent
-        subprocess.run(
-            [
-                sys.executable,
-                str(scripts_dir / "check_folder_names.py"),
-                "--root",
-                str(textbook_root),
-            ],
-            check=True,
-        )
-        subprocess.run(
-            [
-                sys.executable,
-                str(scripts_dir / "check_chapter_links.py"),
-                str(textbook_root),
-            ],
-            check=True,
-        )
-    except subprocess.CalledProcessError as e:
-        print(
-            f"\n错误: 目录已删除，但后续整理脚本执行失败 "
-            f"(退出码 {e.returncode})。",
-            file=sys.stderr,
-        )
-        return 1
     except (OSError, ValueError) as e:
         print(f"\n错误: {e}", file=sys.stderr)
         return 1
 
-    print("删除和后续整理完成。")
+    if deleted:
+        print("删除完成。")
     return 0
 
 

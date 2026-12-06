@@ -21,6 +21,19 @@ def _is_metadata_or_removed_path(path: Path) -> bool:
     )
 
 
+def _has_book_root_marker(directory: Path) -> bool:
+    if (directory / META_DIRECTORY / "contents.md").is_file():
+        return True
+    return any(
+        path.is_file()
+        and (
+            is_contents_marker_name(path.name)
+            or path.name.endswith("_大纲.md")
+        )
+        for path in directory.iterdir()
+    )
+
+
 def find_book_root(start: Path) -> Path:
     """Return the nearest ancestor containing a book marker file, stopping at home."""
     current = start.expanduser().resolve()
@@ -28,23 +41,22 @@ def find_book_root(start: Path) -> Path:
     if not current.is_dir():
         current = current.parent
 
+    numbered_candidate: Path | None = None
     while True:
-        inside_auxiliary = _is_metadata_or_removed_path(current)
-        has_metadata_contents = not inside_auxiliary and (
-            current / META_DIRECTORY / "contents.md"
-        ).is_file()
-        has_legacy_contents = (
-            not inside_auxiliary
-            and any(
-                path.is_file() and is_contents_marker_name(path.name)
-                for path in current.iterdir()
-            )
-        )
-        if has_metadata_contents or has_legacy_contents:
-            return current
+        if (
+            not _is_metadata_or_removed_path(current)
+            and _has_book_root_marker(current)
+        ):
+            if numbered_candidate is None:
+                numbered_candidate = current
+            if SECTION_NUMBER_RE.match(current.name) is None:
+                return current
         if current == home_dir or current.parent == current:
             break
         current = current.parent
+
+    if numbered_candidate is not None:
+        return numbered_candidate
 
     raise FileNotFoundError(
         f"从当前目录向上至 home 目录未找到教材目录标记文件: {start}"
@@ -226,13 +238,13 @@ def discover_book_roots(start: Path) -> list[Path]:
             if name not in {META_DIRECTORY, REMOVED_DIRECTORY}
             and not (directory_path / name).is_symlink()
         ]
-        has_root_marker = (
-            directory_path / META_DIRECTORY / "contents.md"
-        ).is_file() or any(
-            name in files and (directory_path / name).is_file()
-            for name in ("目录.md", "contents.md")
-        )
+        has_root_marker = _has_book_root_marker(directory_path)
         if has_root_marker:
+            if (
+                SECTION_NUMBER_RE.match(directory_path.name) is not None
+                and any(root in directory_path.parents for root in roots)
+            ):
+                continue
             roots.append(directory_path)
 
     return sorted(roots)

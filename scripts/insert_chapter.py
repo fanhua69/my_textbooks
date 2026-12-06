@@ -17,7 +17,7 @@ import sys
 from pathlib import Path
 from typing import List, Optional, Tuple
 
-from book_paths import find_direct_section_entries, list_section_entries
+from book_paths import find_book_root, find_direct_section_entries, list_section_entries
 from index_paths import (
     index_filename,
     metadata_directory,
@@ -44,7 +44,7 @@ def chapter_to_dir_suffix(chapter_name: str) -> str:
 
 
 def chapter_to_intro_text(chapter_name: str) -> str:
-    words = chapter_name.strip().split()
+    words = chapter_name.replace("_", " ").strip().split()
     if not words:
         raise ValueError("章节名不能为空")
     return " ".join(words)
@@ -212,6 +212,7 @@ def find_parent_dir(
             )
     return current
 
+
 def insert_chapter(
     textbook_root: Path,
     section_num: str,
@@ -224,7 +225,7 @@ def insert_chapter(
     clean_chapter = chapter_to_intro_text(chapter_name)
 
     parent_dir_probe = find_parent_dir(
-        textbook_root, target_parts, [calc_width(999)] * len(target_parts)
+        textbook_root, target_parts, [1] * len(target_parts)
     )
     existing = find_entry_by_parts(parent_dir_probe, target_parts)
     prefer_markdown = parent_prefers_markdown(parent_dir_probe)
@@ -357,14 +358,14 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true", help="仅预览变更，不修改磁盘")
     args = parser.parse_args()
 
-    textbook_root = Path.cwd().resolve()
-
-    has_chapter = bool(list_section_entries(textbook_root))
-    if not has_chapter:
-        print(f"警告: 当前目录 {textbook_root} 下没有发现「数字_名字」格式的章节目录。")
-        print("请确认你是在教材根目录下运行本脚本。\n")
-
     try:
+        textbook_root = find_book_root(Path.cwd())
+
+        has_chapter = bool(list_section_entries(textbook_root))
+        if not has_chapter:
+            print(f"警告: 当前目录 {textbook_root} 下没有发现「数字_名字」格式的章节目录。")
+            print("请确认你是在教材根目录下运行本脚本。\n")
+
         insert_chapter(
             textbook_root=textbook_root,
             section_num=args.section_num,
