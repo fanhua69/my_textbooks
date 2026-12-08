@@ -15,6 +15,7 @@ from index_paths import (
     migrate_indexes_to_metadata,
 )
 from markdown_titles import (
+    keep_chinese_slash_component,
     strip_english_from_markdown_headings,
     strip_english_parentheticals,
 )
@@ -88,6 +89,7 @@ def clean_title(name: str) -> str:
     cleaned = _strip_outer_emphasis(cleaned)
     cleaned = re.sub(r"^[零〇一二三四五六七八九十百千万两]+[.．、]\s*", "", cleaned)
     cleaned = strip_english_parentheticals(cleaned)
+    cleaned = keep_chinese_slash_component(cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
@@ -233,6 +235,35 @@ def split_sections_with_spans(content: str) -> list[SectionSpan]:
                 headings.append((idx, heading_level, raw_title))
                 if heading_level == 1 and first_h1 is None:
                     first_h1 = (idx, raw_title)
+
+    headings_to_remove: set[int] = set()
+    for previous, current in zip(headings, headings[1:]):
+        previous_idx, previous_level, previous_title = previous
+        current_idx, current_level, current_title = current
+        if previous_level != current_level or any(
+            line.strip()
+            for line in lines[previous_idx + 1 : current_idx]
+        ):
+            continue
+
+        previous_has_chinese = bool(
+            re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", previous_title)
+        )
+        current_has_chinese = bool(
+            re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", current_title)
+        )
+        previous_has_english = bool(re.search(r"[A-Za-z]", previous_title))
+        current_has_english = bool(re.search(r"[A-Za-z]", current_title))
+        if previous_has_chinese and current_has_english and not current_has_chinese:
+            headings_to_remove.add(current_idx)
+        elif previous_has_english and not previous_has_chinese and current_has_chinese:
+            headings_to_remove.add(previous_idx)
+
+    headings = [
+        heading for heading in headings if heading[0] not in headings_to_remove
+    ]
+    for idx in headings_to_remove:
+        lines[idx] = lines[idx][len(lines[idx].rstrip("\r\n")) :]
 
     h1_sections = [
         heading

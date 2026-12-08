@@ -9,6 +9,7 @@ convert_to_table.py - 将连续的制表符分隔行转换为 Markdown 表格。
 from __future__ import annotations
 
 import argparse
+import re
 import sys
 from pathlib import Path
 
@@ -55,6 +56,27 @@ def split_line_ending(line: str) -> tuple[str, str]:
 
 def convert_tab_tables(text: str) -> tuple[str, int]:
     lines = text.splitlines(keepends=True)
+    outside_fenced_code: list[bool] = []
+    fence_marker: str | None = None
+    fence_length = 0
+    for line in lines:
+        content, _ = split_line_ending(line)
+        match = re.match(r"^\s*(`{3,}|~{3,})", content)
+        outside_fenced_code.append(fence_marker is None and match is None)
+        if match is None:
+            continue
+        marker = match.group(1)
+        if fence_marker is None:
+            fence_marker = marker[0]
+            fence_length = len(marker)
+        elif (
+            marker[0] == fence_marker
+            and len(marker) >= fence_length
+            and not content[match.end() :].strip()
+        ):
+            fence_marker = None
+            fence_length = 0
+
     converted: list[str] = []
     table_count = 0
     i = 0
@@ -63,13 +85,15 @@ def convert_tab_tables(text: str) -> tuple[str, int]:
         content, newline = split_line_ending(lines[i])
         tab_count = content.count("\t")
 
-        if tab_count == 0:
+        if not outside_fenced_code[i] or tab_count == 0:
             converted.append(lines[i])
             i += 1
             continue
 
         run_end = i
         while run_end < len(lines):
+            if not outside_fenced_code[run_end]:
+                break
             run_content, _ = split_line_ending(lines[run_end])
             if run_content.count("\t") != tab_count:
                 break

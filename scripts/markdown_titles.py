@@ -12,6 +12,18 @@ _THREAD_COLON = re.compile(r":(?=thread:)", re.IGNORECASE)
 _ENGLISH_PARENTHETICAL = re.compile(r"([^（）()]*)\s*[（(]([^（）()]*)[）)]")
 
 
+def keep_chinese_slash_component(title: str) -> str:
+    parts = re.split(r"\s*[/／]\s*", title)
+    if len(parts) != 2:
+        return title
+
+    left_has_chinese = re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", parts[0])
+    right_has_chinese = re.search(r"[\u3400-\u4dbf\u4e00-\u9fff]", parts[1])
+    if bool(left_has_chinese) == bool(right_has_chinese):
+        return title
+    return parts[0] if left_has_chinese else parts[1]
+
+
 def strip_english_parentheticals(title: str) -> str:
     def replace(match: re.Match[str]) -> str:
         prefix, parenthetical = match.groups()

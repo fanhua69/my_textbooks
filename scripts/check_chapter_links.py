@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from book_paths import find_book_root
+from convert_to_table import convert_tab_tables
 from index_paths import (
     is_contents_marker_name,
     is_index_marker_name,
@@ -21,7 +22,11 @@ from index_paths import (
     metadata_directory,
     migrate_indexes_to_metadata,
 )
-from markdown_titles import markdown_title_text, strip_english_parentheticals
+from markdown_titles import (
+    keep_chinese_slash_component,
+    markdown_title_text,
+    strip_english_parentheticals,
+)
 
 
 NUMBER_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(?:[\s._-]+(.*))?$")
@@ -44,7 +49,7 @@ TOC_HEADINGS = {
 NAV_HEADINGS = {"导航"}
 NAV_LINE = re.compile(
     r"^\s*(?:[-*+]\s*)?(?:⬅️|➡️|⬆️|⏺️|⤴️|↕️|<span[^>]*>\s*(?:⟵|⟶)\s*</span>|⟵|⟶|⤴|←|→|↑|•)?\s*"
-    r"(?:前一节|上一节|当前节|后一节|下一节|上一层|返回上级|返回最高层|教材名称)\s*[：:]"
+    r"(?:前一节|上一节|当前节|后一节|下一节|上一层|返回上级|返回最高层|返回上上级|教材名称)\s*[：:]"
 )
 
 
@@ -72,7 +77,12 @@ class Section:
     @property
     def section_number(self) -> str | None:
         match = NUMBER_PREFIX.match(self.clean_name)
-        return match.group(1) if match else None
+        if match is None:
+            return None
+        return ".".join(
+            part.lstrip("0") or "0"
+            for part in match.group(1).split(".")
+        )
 
     @property
     def section_title_text(self) -> str:
@@ -182,6 +192,7 @@ def title_of(section: Section, text: str | None = None) -> str:
 
 
 def display_title_text(title: str) -> str:
+    title = keep_chinese_slash_component(title)
     words = title.split("-")
     if len(words) > 1 and all(word.strip() for word in words) and not any(
         char.isspace() for char in title
@@ -397,7 +408,7 @@ def rebuild_markdown(
     else:
         original = state.original
         title = state.title
-    base = strip_generated_sections(original)
+    base, _ = convert_tab_tables(strip_generated_sections(original))
     base_lines = base.splitlines()
 
     has_existing_intro = False
@@ -489,13 +500,18 @@ def rebuild_markdown(
             f"({relative_link(section, parent)})"
         )
 
+    grandparent = parent.parent if parent is not None else None
+    if grandparent is not None:
+        lines.append(
+            f"⤴️ 返回上上级：[{titles[id(grandparent)]}]"
+            f"({relative_link(section, grandparent)})"
+        )
+
     root_link = relative_link(section, root)
-    lines.append(
-        f"⤴️ 返回最高层：[{titles[id(root)]}]({root_link})"
-    )
     lines.append(
         f"↕️ 教材名称：[{titles[id(root)]}]({root_link})"
     )
+    lines.append("🆗 本教材采用中英双语编写，markdown格式")
 
     rebuilt = "\n".join(lines).rstrip() + "\n"
     return rebuilt, rebuilt != original
