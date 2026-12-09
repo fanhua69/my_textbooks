@@ -151,15 +151,27 @@ def localized_title(value: Any, language: str) -> str | None:
 
 
 def normalize_outline(data: dict[str, Any]) -> None:
+    if "language" not in data and "语言" in data:
+        data["language"] = data["语言"]
+
     language = str(data.get("language") or "zh")
     title = localized_title(data.get("title"), language)
     if title is None:
-        for key in ("outline_title", "course_title", "book_title", "name"):
+        for key in (
+            "outline_title",
+            "course_title",
+            "book_title",
+            "name",
+            "教材名称",
+        ):
             title = localized_title(data.get(key), language)
             if title is not None:
                 break
     if title is not None:
         data["title"] = title
+
+    if "parts" not in data and isinstance(data.get("目录"), list):
+        data["parts"] = data["目录"]
 
     normalize_schedule_outline(data)
     normalize_outline_node(data, language)
@@ -231,7 +243,15 @@ def normalize_schedule_outline(data: dict[str, Any]) -> None:
 def normalize_outline_node(node: dict[str, Any], language: str) -> None:
     title = localized_title(node.get("title"), language)
     if title is None:
-        for key in ("name", "label", "outline_title", "course_title"):
+        for key in (
+            "name",
+            "label",
+            "outline_title",
+            "course_title",
+            "章节",
+            "教材名称",
+            "标题",
+        ):
             title = localized_title(node.get(key), language)
             if title is not None:
                 break
@@ -241,6 +261,9 @@ def normalize_outline_node(node: dict[str, Any], language: str) -> None:
         )
     if title is not None:
         node["title"] = title
+
+    if "sections" not in node and isinstance(node.get("小节"), list):
+        node["sections"] = node["小节"]
 
     child_keys = (
         "parts",

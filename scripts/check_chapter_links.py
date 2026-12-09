@@ -20,7 +20,6 @@ from index_paths import (
     metadata_contents_path,
     metadata_index_path,
     metadata_directory,
-    migrate_indexes_to_metadata,
 )
 from markdown_titles import (
     keep_chinese_slash_component,
@@ -61,6 +60,10 @@ class Section:
     parent: Section | None = None
     children: list[Section] = field(default_factory=list)
     markdown_path: Path | None = None
+
+    @property
+    def is_book_root(self) -> bool:
+        return self.directory == self.book_root and self.markdown_path is None
 
     @cached_property
     def index_path(self) -> Path:
@@ -275,7 +278,7 @@ def strip_navigation_section(text: str) -> str:
     return "\n".join(result)
 
 
-def strip_generated_sections(text: str) -> str:
+def strip_generated_sections(text: str, *, is_book_root: bool = True) -> str:
     lines = strip_navigation_section(text).splitlines()
     result: list[str] = []
     index = 0
@@ -284,7 +287,13 @@ def strip_generated_sections(text: str) -> str:
         line = lines[index]
         heading = H2.match(line)
 
-        if heading and heading.group(1).strip() in TOC_HEADINGS:
+        if heading and (
+            heading.group(1).strip() in TOC_HEADINGS
+            and (
+                is_book_root
+                or heading.group(1).strip() != "当前存在的内容目录"
+            )
+        ):
             index += 1
             while index < len(lines):
                 next_heading = H2.match(lines[index])
@@ -333,7 +342,12 @@ def has_concrete_content(
         if not section.index_path.is_file():
             return False
         text = section.index_path.read_text(encoding="utf-8")
-    return has_concrete_content_text(strip_generated_sections(text))
+    return has_concrete_content_text(
+        strip_generated_sections(
+            text,
+            is_book_root=section.is_book_root,
+        )
+    )
 
 
 def content_tree_lines(
@@ -408,7 +422,12 @@ def rebuild_markdown(
     else:
         original = state.original
         title = state.title
-    base, _ = convert_tab_tables(strip_generated_sections(original))
+    base, _ = convert_tab_tables(
+        strip_generated_sections(
+            original,
+            is_book_root=section.is_book_root,
+        )
+    )
     base_lines = base.splitlines()
 
     has_existing_intro = False
@@ -526,6 +545,14 @@ def all_markdown_sections(root: Section):
         yield section
 
 
+def has_legacy_metadata_indexes(book_root: Path) -> bool:
+    legacy_meta = book_root / ".meta"
+    return legacy_meta.is_dir() and any(
+        is_contents_marker_name(path.name) or is_index_marker_name(path.name)
+        for path in legacy_meta.glob("*.md")
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(
         description="统一重建教材 Markdown 的目录和前后上级导航"
@@ -551,10 +578,12 @@ def main() -> int:
         print(f"错误: 根目录不存在: {root_path}", file=sys.stderr)
         return 1
 
-    try:
-        migrate_indexes_to_metadata(root_path)
-    except OSError as exc:
-        print(f"错误: 无法迁移索引到 .meta: {exc}", file=sys.stderr)
+    if has_legacy_metadata_indexes(root_path):
+        print(
+            f"错误: 检测到旧式索引目录 '{root_path / '.meta'}'。"
+            "check_chapter_links.py 不再迁移旧索引；请先手动整理为当前标准布局。",
+            file=sys.stderr,
+        )
         return 1
 
     root = discover(root_path)
@@ -565,7 +594,10 @@ def main() -> int:
     states: dict[int, MarkdownState] = {}
     for index, section in enumerate(sections, start=1):
         original = section.index_path.read_text(encoding="utf-8")
-        base = strip_generated_sections(original)
+        base = strip_generated_sections(
+            original,
+            is_book_root=section.is_book_root,
+        )
         state = MarkdownState(
             original=original,
             title=normalized_title(section, original),

@@ -7,7 +7,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
-from book_paths import find_book_root, find_section_entries
+from book_paths import (
+    find_book_root,
+    find_direct_section_entries,
+    find_section_entries,
+)
 from index_paths import (
     index_filename,
     metadata_directory,
@@ -799,10 +803,57 @@ def main() -> int:
     root_path = Path(args.root)
 
     try:
-        target_entry, entry_kind = find_chapter_entry(root_path, args.chapter_id)
+        find_book_root(root_path)
     except FileNotFoundError as exc:
-        print(str(exc), file=sys.stderr)
-        return 1
+        print(
+            f"提示: {exc}\n"
+            "请从教材目录中运行，或通过 --root 指定教材目录；未执行拆分。",
+            file=sys.stderr,
+        )
+        return 0
+
+    chapter_parts = args.chapter_id.split(".")
+    parent_directories = []
+    if len(chapter_parts) > 1:
+        parent_id = ".".join(chapter_parts[:-1])
+        parent_directories = [
+            path
+            for path, kind in find_section_entries(root_path, parent_id)
+            if kind == "directory"
+        ]
+
+    if parent_directories:
+        source_files = [
+            entry
+            for parent_dir in parent_directories
+            for entry in find_direct_section_entries(
+                parent_dir,
+                args.chapter_id,
+                kind="file",
+            )
+        ]
+        if not source_files:
+            print(
+                f"提示: 在目录 '{parent_directories[0]}' 下没有找到"
+                f"以 '{args.chapter_id}_' 开头的 Markdown 文件，"
+                "未执行拆分。"
+            )
+            return 0
+        if len(source_files) > 1:
+            print(
+                f"提示: 找到多个匹配文件，默认使用第一个: {source_files[0][0]}",
+                file=sys.stderr,
+            )
+        target_entry, entry_kind = source_files[0]
+    else:
+        try:
+            target_entry, entry_kind = find_chapter_entry(
+                root_path,
+                args.chapter_id,
+            )
+        except FileNotFoundError as exc:
+            print(str(exc), file=sys.stderr)
+            return 1
 
     if entry_kind == "directory":
         split_directory_chapter(
