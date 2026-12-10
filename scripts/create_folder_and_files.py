@@ -151,6 +151,11 @@ def localized_title(value: Any, language: str) -> str | None:
 
 
 def normalize_outline(data: dict[str, Any]) -> None:
+    textbook = data.get("textbook")
+    if isinstance(textbook, dict):
+        for key, value in textbook.items():
+            data.setdefault(key, value)
+
     if "language" not in data and "语言" in data:
         data["language"] = data["语言"]
 
