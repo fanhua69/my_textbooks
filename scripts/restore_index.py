@@ -8,7 +8,8 @@ Rules:
 1. Match filename with directory name first (exact match).
 2. If no exact match, remove leading section numbers (e.g. 1.2.3_)
    from both names and compare again.
-3. Copy the source file into the textbook root's .meta directory as its numbered index.
+3. Copy the source file into the matching directory as its numbered
+   section index file (e.g. 1.2.0_介绍.md).
 4. If that index (or its numbered duplicates) already exists:
    - If any of them has identical content to the source file: skip copying.
    - Otherwise: save the source as the next available numbered index duplicate.
@@ -31,9 +32,8 @@ from index_paths import (
     directory_identifier,
     index_filename,
     index_marker_parts,
-    metadata_directory,
-    metadata_index_path,
-    migrate_indexes_to_metadata,
+    normalize_index_filenames,
+    section_index_path,
 )
 
 
@@ -122,7 +122,7 @@ def get_destination_file(target_dir: Path, source_file: Path):
     """
 
     book_root = find_book_root(target_dir)
-    index_file = metadata_index_path(book_root, target_dir)
+    index_file = section_index_path(book_root, target_dir)
     # No primary numbered index file.
     if not index_file.exists():
         return index_file, None
@@ -146,7 +146,7 @@ def get_destination_file(target_dir: Path, source_file: Path):
     while number in existing:
         number += 1
 
-    return metadata_directory(book_root) / index_filename(target_dir, number), None
+    return index_file.parent / index_filename(target_dir, number), None
 
 
 def restore_index_files(source_dir: Path, target_dir: Path):
@@ -163,7 +163,7 @@ def restore_index_files(source_dir: Path, target_dir: Path):
         raise NotADirectoryError(
             f"Target directory not found: {target_dir}"
         )
-    migrate_indexes_to_metadata(find_book_root(target_dir))
+    normalize_index_filenames(find_book_root(target_dir))
 
     # Build directory lookup indexes.
     exact_index, normalized_index, identifier_index = build_directory_index(target_dir)

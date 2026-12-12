@@ -10,20 +10,14 @@ from index_paths import is_contents_marker_name, is_index_marker_name
 
 
 SECTION_NUMBER_RE = re.compile(r"^(\d+(?:\.\d+)*)(?:_|$)")
-META_DIRECTORY = ".meta"
 REMOVED_DIRECTORY = ".removed"
 
 
-def _is_metadata_or_removed_path(path: Path) -> bool:
-    return any(
-        part in {META_DIRECTORY, REMOVED_DIRECTORY}
-        for part in path.parts
-    )
+def _is_removed_path(path: Path) -> bool:
+    return REMOVED_DIRECTORY in path.parts
 
 
 def _has_book_root_marker(directory: Path) -> bool:
-    if (directory / META_DIRECTORY / "contents.md").is_file():
-        return True
     return any(
         path.is_file()
         and (
@@ -44,7 +38,7 @@ def find_book_root(start: Path) -> Path:
     numbered_candidate: Path | None = None
     while True:
         if (
-            not _is_metadata_or_removed_path(current)
+            not _is_removed_path(current)
             and _has_book_root_marker(current)
         ):
             if numbered_candidate is None:
@@ -80,7 +74,7 @@ def list_section_entries(
 ) -> list[tuple[Path, str]]:
     """List numbered section directories and Markdown files under ``start``."""
     root = start.expanduser().resolve()
-    if not root.is_dir() or _is_metadata_or_removed_path(root):
+    if not root.is_dir() or _is_removed_path(root):
         return []
 
     candidates: list[Path] = []
@@ -101,7 +95,7 @@ def list_section_entries(
             subdirectories[:] = [
                 name
                 for name in subdirectories
-                if name not in {META_DIRECTORY, REMOVED_DIRECTORY}
+                if name not in {REMOVED_DIRECTORY}
                 and not (folder / name).is_symlink()
             ]
             candidates.extend(folder / name for name in subdirectories)
@@ -174,9 +168,9 @@ def list_directories(
     recursive: bool = False,
     include_start: bool = False,
 ) -> list[Path]:
-    """List directories while excluding metadata and archived trees."""
+    """List directories while excluding archived (.removed) trees."""
     root = start.expanduser().resolve()
-    if not root.is_dir() or _is_metadata_or_removed_path(root):
+    if not root.is_dir() or _is_removed_path(root):
         return []
 
     directories: list[Path] = [root] if include_start else []
@@ -194,7 +188,7 @@ def list_directories(
             subdirectories[:] = [
                 name
                 for name in subdirectories
-                if name not in {META_DIRECTORY, REMOVED_DIRECTORY}
+                if name not in {REMOVED_DIRECTORY}
                 and not (folder / name).is_symlink()
             ]
             directories.extend(folder / name for name in subdirectories)
@@ -202,7 +196,7 @@ def list_directories(
         directories.extend(
             path
             for path in root.iterdir()
-            if path.name not in {META_DIRECTORY, REMOVED_DIRECTORY}
+            if path.name not in {REMOVED_DIRECTORY}
             and path.is_dir()
             and not path.is_symlink()
         )
@@ -220,7 +214,7 @@ def discover_book_roots(start: Path) -> list[Path]:
         return [find_book_root(current)]
     except FileNotFoundError:
         pass
-    if _is_metadata_or_removed_path(current):
+    if _is_removed_path(current):
         return []
 
     def raise_walk_error(error: OSError) -> None:
@@ -229,13 +223,13 @@ def discover_book_roots(start: Path) -> list[Path]:
     roots: list[Path] = []
     for directory, subdirectories, files in os.walk(current, onerror=raise_walk_error):
         directory_path = Path(directory)
-        if directory_path.name in {META_DIRECTORY, REMOVED_DIRECTORY}:
+        if directory_path.name in {REMOVED_DIRECTORY}:
             subdirectories[:] = []
             continue
         subdirectories[:] = [
             name
             for name in subdirectories
-            if name not in {META_DIRECTORY, REMOVED_DIRECTORY}
+            if name not in {REMOVED_DIRECTORY}
             and not (directory_path / name).is_symlink()
         ]
         has_root_marker = _has_book_root_marker(directory_path)

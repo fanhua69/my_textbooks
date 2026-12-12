@@ -14,9 +14,8 @@ from book_paths import (
 )
 from index_paths import (
     index_filename,
-    metadata_directory,
-    metadata_index_path,
-    migrate_indexes_to_metadata,
+    normalize_index_filenames,
+    section_index_path,
 )
 from markdown_titles import (
     keep_chinese_slash_component,
@@ -550,7 +549,7 @@ def merge_leading_preamble(
     preamble = extract_leading_preamble(content, heading_level)
     if not preamble:
         return
-    parent_index = metadata_index_path(book_root, target_dir.parent)
+    parent_index = section_index_path(book_root, target_dir.parent)
     if not parent_index.is_file():
         return
     parent_content = parent_index.read_text(encoding="utf-8")
@@ -577,8 +576,8 @@ def split_directory_chapter(
 ) -> tuple[bool, Path]:
     """Split a directory chapter's numbered index file into sibling Markdown files."""
     book_root = find_book_root(target_dir)
-    migrate_indexes_to_metadata(book_root)
-    index_file = metadata_index_path(book_root, target_dir)
+    normalize_index_filenames(book_root)
+    index_file = section_index_path(book_root, target_dir)
     if not index_file.is_file():
         raise FileNotFoundError(f"错误: 未找到文件 '{index_file}'")
 
@@ -698,7 +697,7 @@ def split_file_chapter(
 
     if dry_run:
         book_root = find_book_root(source_file)
-        new_index = metadata_index_path(book_root, target_dir)
+        new_index = section_index_path(book_root, target_dir)
         print(f"  [{new_index}]")
         content = source_file.read_text(encoding="utf-8")
         all_spans = split_sections_with_spans(content)
@@ -720,8 +719,8 @@ def split_file_chapter(
 
     target_dir.mkdir(parents=True, exist_ok=True)
     book_root = find_book_root(target_dir)
-    migrate_indexes_to_metadata(book_root)
-    index_file = metadata_index_path(book_root, target_dir)
+    normalize_index_filenames(book_root)
+    index_file = section_index_path(book_root, target_dir)
     index_file.parent.mkdir(parents=True, exist_ok=True)
     if index_file.exists() and not force:
         raise FileExistsError(

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Flatten empty leaf textbook directories with an index in the root .meta folder."""
+"""Flatten leaf textbook directories that contain only a section index file."""
 
 from __future__ import annotations
 
@@ -8,11 +8,11 @@ import os
 import sys
 from pathlib import Path
 
-from book_paths import META_DIRECTORY, REMOVED_DIRECTORY, discover_book_roots
+from book_paths import REMOVED_DIRECTORY, discover_book_roots
 from index_paths import (
     is_index_marker_name,
-    metadata_index_path,
-    migrate_indexes_to_metadata,
+    normalize_index_filenames,
+    section_index_path,
 )
 
 CONTAINER_INDEX_NAMES = {"目录.md", "contents.md"}
@@ -23,7 +23,7 @@ def find_leaf_index_directories(
     *,
     show_progress: bool = False,
 ) -> list[Path]:
-    """Return leaves with only index files and a central or local index."""
+    """Return leaf directories whose only entries are index files."""
     candidates: list[Path] = []
 
     def raise_walk_error(error: OSError) -> None:
@@ -46,13 +46,13 @@ def find_leaf_index_directories(
         subdirectories[:] = [
             name
             for name in subdirectories
-            if name not in {META_DIRECTORY, REMOVED_DIRECTORY}
+            if name not in {REMOVED_DIRECTORY}
             and not (directory_path / name).is_symlink()
         ]
         if directory_path == root:
             continue
 
-        index_path = metadata_index_path(root, directory_path)
+        index_path = section_index_path(root, directory_path)
         has_non_index_entries = bool(existing_subdirectories)
         has_local_index = False
         for filename in filenames:
@@ -84,15 +84,15 @@ def change_folders_to_files(
     root: Path,
     dry_run: bool = False,
     *,
-    skip_index_migration: bool = False,
+    skip_index_normalization: bool = False,
 ) -> int:
     """Move eligible numbered index files to their parent and remove their directories."""
     root = root.resolve()
     if not root.is_dir():
         raise NotADirectoryError(f"Book root not found: {root}")
 
-    if not dry_run and not skip_index_migration:
-        migrate_indexes_to_metadata(root)
+    if not dry_run and not skip_index_normalization:
+        normalize_index_filenames(root)
     print("正在扫描可转换的叶子目录...", flush=True)
     candidates = find_leaf_index_directories(root, show_progress=True)
     blocked = 0
@@ -102,7 +102,7 @@ def change_folders_to_files(
     print(f"符合条件的叶子目录: {len(candidates)}\n")
 
     for directory in candidates:
-        source = metadata_index_path(root, directory)
+        source = section_index_path(root, directory)
         destination = directory.parent / f"{directory.name}.md"
 
         if destination.exists() or destination.is_symlink():
@@ -145,7 +145,7 @@ def change_folders_to_files(
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="将空叶子目录及其 .meta 索引转换为同名 Markdown 文件"
+        description="将只有索引文件的叶子目录转换为同名 Markdown 文件"
     )
     parser.add_argument(
         "--root",

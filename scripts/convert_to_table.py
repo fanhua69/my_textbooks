@@ -14,18 +14,18 @@ import sys
 from pathlib import Path
 
 from book_paths import find_book_root, find_section_entries
-from index_paths import metadata_index_path, migrate_indexes_to_metadata
+from index_paths import section_index_path, normalize_index_filenames
 
 
 def find_chapter_markdown(start: Path, section_num: str) -> Path:
     book_root = find_book_root(start)
-    migrate_indexes_to_metadata(book_root)
+    normalize_index_filenames(book_root)
     entries = find_section_entries(start, section_num)
     matches: list[tuple[Path, str]] = []
 
     for path, kind in entries:
         if kind == "directory":
-            index_path = metadata_index_path(book_root, path)
+            index_path = section_index_path(book_root, path)
             if index_path.is_file():
                 matches.append((index_path, kind))
         else:

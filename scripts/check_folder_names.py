@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Recursively normalize numbered directories and centralize indexes under .meta.
+"""Recursively normalize numbered directories, files, and section indexes.
 
-每个教材根目录的索引文件集中存放于 .meta，并以节号命名为 1_index.md、
-1.1_index.md 等。迁移时只调整旧索引中的相对链接，不改正文内容。
+索引文件存放在各节目录内，命名如 1.0_介绍.md、1.1.0_介绍.md
+（英文教材为 1.0_INDEX.md 等），教材根目录的大纲为 0_大纲.md
+（或 0_CONTENTS.md）。
 目录及文件中的链接由 check_chapter_links.py 负责更新。
 整理完成后，会把无子项且只有目录索引的叶子目录转换为同名 Markdown 文件。
 
@@ -31,11 +32,12 @@ from pathlib import Path
 from book_paths import discover_book_roots
 from change_folder_to_file import change_folders_to_files
 from index_paths import (
-    index_filename,
+    contents_path,
+    index_marker_parts,
     is_contents_marker_name,
     is_index_marker_name,
-    metadata_directory,
-    migrate_indexes_to_metadata,
+    normalize_index_filenames,
+    section_index_path,
 )
 from markdown_titles import (
     strip_english_from_markdown_headings,
@@ -72,7 +74,7 @@ def normalize_markdown_titles(root: Path, dry_run: bool) -> tuple[int, int]:
         subdirectories[:] = [
             name
             for name in subdirectories
-            if name == ".meta" or not name.startswith(".")
+            if not name.startswith(".")
         ]
         for filename in filenames:
             path = Path(directory) / filename
@@ -250,52 +252,35 @@ def rename_safely(
         print(f"  已重命名: {old.name}  ->  {target.name}")
 
 
-def normalize_index_files(
-    root: Path,
-    dry_run: bool,
-    directory_targets: dict[Path, Path] | None = None,
-) -> None:
-    directory_targets = directory_targets or {}
-    meta = metadata_directory(root)
-    rename_pairs = [
-        (meta / index_filename(old), meta / index_filename(target))
-        for old, target in directory_targets.items()
-        if old != target
-    ]
-    rename_pairs = [(old, new) for old, new in rename_pairs if old.is_file() and old != new]
-
+def normalize_index_files(root: Path, dry_run: bool) -> None:
+    """Rename index files in place so their names match the section numbers."""
     if dry_run:
-        for old, new in rename_pairs:
-            print(f"  [预览重命名] {old.name} -> {new.name}")
         for directory, subdirectories, files in os.walk(root):
+            folder = Path(directory)
             subdirectories[:] = [
-                name for name in subdirectories if name not in {".meta", ".removed"}
+                name for name in subdirectories if name != ".removed"
             ]
             for filename in files:
-                if is_index_marker_name(filename):
-                    print(f"  [预览迁移] {Path(directory) / filename} -> {meta}")
+                source = folder / filename
+                if folder == root and filename in ("目录.md", "contents.md"):
+                    destination = contents_path(root)
+                elif folder != root and is_index_marker_name(filename):
+                    marker = index_marker_parts(filename)
+                    if marker is None:
+                        continue
+                    destination = section_index_path(root, folder, marker[1])
+                else:
+                    continue
+                if source != destination:
+                    print(f"  [预览重命名] {source} -> {destination}")
         return
 
-    sources = {old for old, _ in rename_pairs}
-    for _, target in rename_pairs:
-        if target.exists() and target not in sources:
-            raise FileExistsError(f"元数据索引目标已存在: {target}")
-
-    temporary_pairs: list[tuple[Path, Path]] = []
-    for index, (old, new) in enumerate(rename_pairs):
-        temporary = meta / f".__index_rename_{index}.tmp"
-        old.rename(temporary)
-        temporary_pairs.append((temporary, new))
-    for temporary, target in temporary_pairs:
-        temporary.rename(target)
-
-    moved = migrate_indexes_to_metadata(root)
-    print(f"已将 {moved} 个目录索引迁移到 {meta}")
-
+    renamed = normalize_index_filenames(root)
+    print(f"已规范化 {renamed} 个索引文件名")
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="递归整理章节编号并将索引集中存放到教材根目录的 .meta",
+        description="递归整理章节编号和索引文件名",
     )
     parser.add_argument(
         "--dry-run",
@@ -335,9 +320,6 @@ def main() -> int:
         try:
             print("正在扫描目录并计算规范编号...", flush=True)
             renames = collect_renames(root, show_progress=True)
-            directory_targets = {
-                old: target for old, target in renames if old.is_dir()
-            }
             pending_count = sum(old != target for old, target in renames)
             print(
                 f"目录扫描完成：分析 {len(renames)} 项，"
@@ -347,13 +329,13 @@ def main() -> int:
             print("正在应用目录和文件编号...", flush=True)
             rename_safely(renames, args.dry_run)
             print("正在整理目录索引...", flush=True)
-            normalize_index_files(root, args.dry_run, directory_targets)
+            normalize_index_files(root, args.dry_run)
             normalize_markdown_titles(root, args.dry_run)
             print("正在检查可转换的叶子目录...", flush=True)
             result = change_folders_to_files(
                 root,
                 dry_run=args.dry_run,
-                skip_index_migration=True,
+                skip_index_normalization=True,
             )
             if result:
                 return result

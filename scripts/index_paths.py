@@ -1,11 +1,15 @@
-"""Helpers for numbered textbook index filenames."""
+"""Helpers for textbook contents and section index paths.
+
+Layout: the contents file lives in the book root
+(0_大纲.md / 0_CONTENTS.md) and each section index lives inside its
+section directory (e.g. 1.2.0_介绍.md).
+"""
 
 from __future__ import annotations
 
 import os
 import re
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
 
 
 _SECTION_PREFIX = re.compile(r"^(\d+(?:\.\d+)*)(?=[_\s-]|$)")
@@ -23,9 +27,7 @@ _SECTIONED_INDEX_MARKER = re.compile(
     r"^(\d+(?:\.\d+)*)_index(\d*)\.md$", re.IGNORECASE
 )
 _LEGACY_INDEX = re.compile(r"^(?:~|_)?index(\d*)\.md$", re.IGNORECASE)
-_ARCHIVED_INDEX = re.compile(r"^.+_(?:index|简介)\d*\.md$", re.IGNORECASE)
 _CONTENTS_MARKER = re.compile(r"^\d+_(?:大纲|contents)\.md$", re.IGNORECASE)
-META_DIRECTORY = ".meta"
 
 
 def is_contents_marker_name(name: str) -> bool:
@@ -76,11 +78,8 @@ def index_filename(
     return f"{identifier}.{zero}_INDEX{suffix}.md"
 
 
-def metadata_directory(book_root: Path) -> Path:
-    return book_root
-
-
-def metadata_contents_path(book_root: Path) -> Path:
+def contents_path(book_root: Path) -> Path:
+    """Return the book root contents file (0_大纲.md / 0_CONTENTS.md)."""
     for name in ("0_大纲.md", "0_CONTENTS.md", "contents.md", "目录.md"):
         path = book_root / name
         if path.is_file():
@@ -95,7 +94,7 @@ def metadata_contents_path(book_root: Path) -> Path:
     return book_root / name
 
 
-def metadata_index_path(
+def section_index_path(
     book_root: Path,
     section_directory: Path,
     duplicate: int = 1,
@@ -103,7 +102,7 @@ def metadata_index_path(
     chinese: bool | None = None,
 ) -> Path:
     if section_directory.resolve() == book_root.resolve():
-        return metadata_contents_path(book_root)
+        return contents_path(book_root)
     return section_directory / index_filename(
         section_directory,
         duplicate,
@@ -111,53 +110,17 @@ def metadata_index_path(
     )
 
 
-def migrate_indexes_to_metadata(book_root: Path) -> int:
-    """Move legacy indexes into the correct section directory and remove .meta."""
+def normalize_index_filenames(book_root: Path) -> int:
+    """Rename section index files in place to match their directory number.
+
+    Also renames a legacy root contents name (目录.md / contents.md) to the
+    standard contents filename. Returns how many files were renamed.
+    """
     book_root = book_root.resolve()
-    legacy_meta = book_root / META_DIRECTORY
-    moved = 0
+    renamed = 0
 
     def raise_walk_error(error: OSError) -> None:
         raise error
-
-    if legacy_meta.is_dir():
-        for name in ("contents.md", "目录.md"):
-            source = legacy_meta / name
-            if source.is_file():
-                destination = metadata_contents_path(book_root)
-                _move_metadata_files([source], destination)
-                moved += 1
-
-        section_directories: dict[str, Path] = {}
-        for directory, subdirectories, _ in os.walk(book_root):
-            folder = Path(directory)
-            subdirectories[:] = [
-                name for name in subdirectories
-                if name not in {META_DIRECTORY, ".removed"}
-                and not (folder / name).is_symlink()
-            ]
-            identifier = directory_identifier(folder)
-            if re.fullmatch(r"\d+(?:\.\d+)*", identifier):
-                section_directories[identifier] = folder
-
-        for source in sorted(legacy_meta.glob("*.md")):
-            marker = index_marker_parts(source.name)
-            if marker is None:
-                continue
-            destination_dir = section_directories.get(marker[0])
-            if destination_dir is not None:
-                destination = metadata_index_path(
-                    book_root,
-                    destination_dir,
-                    marker[1],
-                )
-                _move_metadata_files([source], destination)
-                moved += 1
-
-        try:
-            legacy_meta.rmdir()
-        except OSError:
-            pass
 
     for directory, subdirectories, filenames in os.walk(
         book_root,
@@ -168,116 +131,35 @@ def migrate_indexes_to_metadata(book_root: Path) -> int:
         folder = Path(directory)
         subdirectories[:] = [
             name for name in subdirectories
-            if name not in {META_DIRECTORY, ".removed"}
+            if name != ".removed"
             and not (folder / name).is_symlink()
         ]
-        if folder == legacy_meta:
-            continue
         if folder == book_root:
-            for name in ("目录.md", "contents.md"):
-                source = folder / name
+            for legacy_name in ("目录.md", "contents.md"):
+                source = folder / legacy_name
                 if source.is_file():
-                    destination = metadata_contents_path(book_root)
-                    _move_metadata_files([source], destination)
-                    moved += 1
+                    destination = contents_path(book_root)
+                    if source != destination:
+                        _move_index_files([source], destination)
+                        renamed += 1
             continue
 
-        for name in filenames:
-            if not is_index_marker_name(name):
+        for filename in filenames:
+            if not is_index_marker_name(filename):
                 continue
-            source = folder / name
-            marker = index_marker_parts(name)
+            source = folder / filename
+            marker = index_marker_parts(filename)
             if marker is None:
                 continue
-            destination = metadata_index_path(book_root, folder, marker[1])
+            destination = section_index_path(book_root, folder, marker[1])
             if source != destination:
-                _move_metadata_files([source], destination)
-                moved += 1
+                _move_index_files([source], destination)
+                renamed += 1
 
-    return moved
-
-
-def rebase_metadata_links(book_root: Path) -> None:
-    """Keep local links in moved index files pointed at their original targets."""
-    book_root = book_root.resolve()
-    meta = metadata_directory(book_root)
-    section_directories: dict[str, Path] = {}
-    for directory, subdirectories, _ in os.walk(book_root):
-        folder = Path(directory)
-        subdirectories[:] = [
-            name for name in subdirectories
-            if name not in {META_DIRECTORY, ".removed"}
-            and not (folder / name).is_symlink()
-        ]
-        if folder == book_root:
-            continue
-        identifier = directory_identifier(folder)
-        if re.fullmatch(r"\d+(?:\.\d+)*", identifier):
-            section_directories[identifier] = folder
-
-    link_pattern = re.compile(
-        r"(?P<prefix>!?\[[^\]]*\]\()"
-        r"(?P<url><[^>]+>|[^)\s]+)"
-        r"(?P<suffix>\))"
-    )
-
-    for source in meta.glob("*.md"):
-        if source.name == "contents.md":
-            origin = book_root
-        else:
-            marker = index_marker_parts(source.name)
-            origin = section_directories.get(marker[0]) if marker else None
-            if origin is None:
-                continue
-
-        original = source.read_text(encoding="utf-8")
-
-        def rebase(match: re.Match[str]) -> str:
-            raw_url = match.group("url")
-            bracketed = raw_url.startswith("<") and raw_url.endswith(">")
-            url = raw_url[1:-1] if bracketed else raw_url
-            parts = urlsplit(url)
-            if parts.scheme or parts.netloc or not parts.path:
-                return match.group(0)
-            decoded_path = unquote(parts.path)
-            if decoded_path.startswith("/"):
-                return match.group(0)
-
-            target = (meta / decoded_path).resolve()
-            if target.exists():
-                return match.group(0)
-
-            original_target = (origin / decoded_path).resolve()
-            if original_target.exists():
-                target = original_target
-            else:
-                marker = index_marker_parts(Path(decoded_path).name)
-                if marker is None:
-                    return match.group(0)
-                target = meta / index_filename(marker[0], marker[1])
-                if not target.is_file():
-                    return match.group(0)
-
-            relative = Path(os.path.relpath(target, meta)).as_posix()
-            rebased_url = urlunsplit(
-                (
-                    "",
-                    "",
-                    quote(relative, safe="/-._~"),
-                    parts.query,
-                    parts.fragment,
-                )
-            )
-            if bracketed:
-                rebased_url = f"<{rebased_url}>"
-            return f"{match.group('prefix')}{rebased_url}{match.group('suffix')}"
-
-        updated = link_pattern.sub(rebase, original)
-        if updated != original:
-            source.write_text(updated, encoding="utf-8")
+    return renamed
 
 
-def _move_metadata_files(sources: list[Path], destination: Path) -> None:
+def _move_index_files(sources: list[Path], destination: Path) -> None:
     if not sources:
         return
     sources = sorted(

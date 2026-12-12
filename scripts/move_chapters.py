@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 
 from book_paths import find_book_root, find_section_entries
-from index_paths import migrate_indexes_to_metadata
+from index_paths import normalize_index_filenames
 
 
 NUMBERED_DIR_RE = re.compile(r"^(\d+(?:\.\d+)*)_(.+)$")
@@ -175,7 +175,7 @@ def move_chapters(
             return
 
     if not dry_run:
-        migrate_indexes_to_metadata(find_book_root(root))
+        normalize_index_filenames(find_book_root(root))
 
     for source in sources:
         destination = target / source.name

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Move legacy numbered index files into the textbook's .meta directory."""
+"""Rename legacy index files in place to the standard section index names."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import sys
 from pathlib import Path
 
 from book_paths import discover_book_roots
-from index_paths import index_filename, migrate_indexes_to_metadata
+from index_paths import index_filename, normalize_index_filenames
 
 INDEX_SOURCE = re.compile(r"^(?:~|_)?index(\d*)\.md$", re.IGNORECASE)
 NUMBERED_INDEX_SOURCE = re.compile(
@@ -36,7 +36,7 @@ def collect_renames(root: Path) -> list[tuple[Path, Path]]:
         onerror=raise_walk_error,
         followlinks=False,
     ):
-        if Path(directory).name in {".meta", ".removed"}:
+        if Path(directory).name == ".removed":
             subdirectories[:] = []
             continue
         subdirectories[:] = [
@@ -112,10 +112,10 @@ def rename_index_contents(root: Path, dry_run: bool = False) -> int:
         try:
             roots = discover_book_roots(root)
             for book_root in roots:
-                moved = migrate_indexes_to_metadata(book_root)
-                print(f"[完成] 已迁移 {moved} 个索引文件到 {book_root / '.meta'}")
+                moved = normalize_index_filenames(book_root)
+                print(f"[完成] 已规范化 {moved} 个索引文件名（{book_root}）")
         except OSError as error:
-            print(f"[失败] 无法迁移索引到 .meta: {error}", file=sys.stderr)
+            print(f"[失败] 无法规范化索引文件名: {error}", file=sys.stderr)
             return 1
 
     if dry_run:
@@ -128,7 +128,7 @@ def rename_index_contents(root: Path, dry_run: bool = False) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(
-        description="递归将索引文件集中迁移到各教材根目录的 .meta 中",
+        description="递归将旧索引文件名规范化为标准节索引名",
     )
     parser.add_argument(
         "root",

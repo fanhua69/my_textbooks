@@ -15,11 +15,10 @@ from urllib.parse import quote
 from book_paths import find_book_root
 from convert_to_table import convert_tab_tables
 from index_paths import (
+    contents_path,
     is_contents_marker_name,
     is_index_marker_name,
-    metadata_contents_path,
-    metadata_index_path,
-    metadata_directory,
+    section_index_path,
 )
 from markdown_titles import (
     keep_chinese_slash_component,
@@ -33,7 +32,8 @@ H1 = re.compile(r"^#\s+(.+?)\s*$")
 H2 = re.compile(r"^##\s+(.+?)\s*$")
 INTRO_LINE = re.compile(
     r"^\s*\*\*\s*(?:介绍(?:\s*[（(]\s*Introduction\s*[）)])?|Introduction)"
-    r"\s*\*\*\s*(?:[：:]\s*.*)?$",
+    r"(?:\s*[/／]\s*(?:介绍|Introduction))?"
+    r"(?:\s*\*\*\s*(?:[：:]\s*.*)?|[：:]\s*.*\*\*)\s*$",
     re.IGNORECASE,
 )
 TOC_HEADINGS = {
@@ -70,8 +70,8 @@ class Section:
         if self.markdown_path is not None:
             return self.markdown_path
         if self.directory == self.book_root:
-            return metadata_contents_path(self.book_root)
-        return metadata_index_path(self.book_root, self.directory)
+            return contents_path(self.book_root)
+        return section_index_path(self.book_root, self.directory)
 
     @property
     def clean_name(self) -> str:
@@ -537,20 +537,12 @@ def rebuild_markdown(
 
 
 def all_markdown_sections(root: Section):
-    metadata_directory(root.book_root).mkdir(parents=True, exist_ok=True)
+    root.book_root.mkdir(parents=True, exist_ok=True)
     for section in iter_sections(root):
         if not section.index_path.exists():
             section.index_path.parent.mkdir(parents=True, exist_ok=True)
             section.index_path.touch()
         yield section
-
-
-def has_legacy_metadata_indexes(book_root: Path) -> bool:
-    legacy_meta = book_root / ".meta"
-    return legacy_meta.is_dir() and any(
-        is_contents_marker_name(path.name) or is_index_marker_name(path.name)
-        for path in legacy_meta.glob("*.md")
-    )
 
 
 def main() -> int:
@@ -576,14 +568,6 @@ def main() -> int:
 
     if not root_path.is_dir():
         print(f"错误: 根目录不存在: {root_path}", file=sys.stderr)
-        return 1
-
-    if has_legacy_metadata_indexes(root_path):
-        print(
-            f"错误: 检测到旧式索引目录 '{root_path / '.meta'}'。"
-            "check_chapter_links.py 不再迁移旧索引；请先手动整理为当前标准布局。",
-            file=sys.stderr,
-        )
         return 1
 
     root = discover(root_path)
