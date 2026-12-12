@@ -319,6 +319,9 @@ def strip_generated_sections(text: str, *, is_book_root: bool = True) -> str:
     return "\n".join(result).rstrip() + "\n"
 
 
+HTML_COMMENT_LINE = re.compile(r"^\s*<!--.*-->\s*$")
+
+
 def has_concrete_content_text(text: str) -> bool:
     h1_removed = False
 
@@ -327,6 +330,8 @@ def has_concrete_content_text(text: str) -> bool:
             h1_removed = True
             continue
         if INTRO_LINE.match(line):
+            continue
+        if HTML_COMMENT_LINE.match(line):
             continue
         if line.strip():
             return True

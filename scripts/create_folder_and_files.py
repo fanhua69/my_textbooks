@@ -119,19 +119,75 @@ def get_markdown_files(node: dict[str, Any]) -> list[Any]:
     return []
 
 
-def validate(data: dict[str, Any]) -> None:
+# "范围说明" in English is "scope" (a scope description / scope notes).
+# Outline nodes may carry it as "scope" (aliases below are also accepted):
+#   "scope": "只讲 X；不讲 Y（见 3.2 节）；默认已掌握 Z；例子用 ..."
+# It states what a section covers, what it must not repeat, and what the
+# reader is assumed to know, so sections written independently do not
+# duplicate each other.
+SCOPE_KEYS = ("scope", "scope_notes", "writing_scope", "范围说明", "范围")
+
+
+def node_scope(node: dict[str, Any]) -> str | None:
+    """Return the node's scope description as one line, or None."""
+    for key in SCOPE_KEYS:
+        if key not in node:
+            continue
+        value = node[key]
+        if isinstance(value, list):
+            value = "；".join(
+                item.strip() for item in value if isinstance(item, str) and item.strip()
+            )
+        if isinstance(value, str) and value.strip():
+            return " ".join(value.split())
+        return None
+    return None
+
+
+def validate(
+    data: dict[str, Any], require_scope: bool = False
+) -> tuple[int, int, list[str]]:
+    """Validate the outline; return (nodes with scope, total nodes, missing).
+
+    The root (book) node is not counted. A present but empty or non-string
+    "scope" is an error. Missing scope is only an error with require_scope.
+    """
     if not isinstance(data.get("title"), str) or not data["title"].strip():
         raise ValueError('JSON 顶层必须包含非空字符串字段 "title"')
 
-    def walk(node: Any, path: str) -> None:
+    with_scope = 0
+    total = 0
+    missing: list[str] = []
+
+    def walk(node: Any, path: str, is_root: bool = False) -> None:
+        nonlocal with_scope, total
         if not isinstance(node, dict):
             raise ValueError(f"{path} 节点必须是 JSON 对象")
         if not isinstance(node.get("title"), str) or not node["title"].strip():
             raise ValueError(f'{path} 缺少非空 "title"')
+        if any(key in node for key in SCOPE_KEYS) and node_scope(node) is None:
+            raise ValueError(
+                f'{path} 的 "scope"（范围说明）必须是非空字符串'
+                "或非空字符串列表"
+            )
+        if not is_root:
+            total += 1
+            if node_scope(node) is not None:
+                with_scope += 1
+            else:
+                missing.append(f"{path} {node['title'].strip()}")
         for index, child in enumerate(get_children(node), 1):
             walk(child, f"{path} > [{index}]")
 
-    walk(data, "Root")
+    walk(data, "Root", is_root=True)
+
+    if require_scope and missing:
+        shown = "\n".join(f"  - {item}" for item in missing[:20])
+        extra = f"\n  ……另有 {len(missing) - 20} 个" if len(missing) > 20 else ""
+        raise ValueError(
+            f"{len(missing)} 个节点缺少 \"scope\"（范围说明）：\n{shown}{extra}"
+        )
+    return with_scope, total, missing
 
 
 def localized_title(value: Any, language: str) -> str | None:
@@ -270,6 +326,10 @@ def normalize_outline_node(node: dict[str, Any], language: str) -> None:
     if "sections" not in node and isinstance(node.get("小节"), list):
         node["sections"] = node["小节"]
 
+    scope = node_scope(node)
+    if scope is not None:
+        node["scope"] = scope
+
     child_keys = (
         "parts",
         "chapters",
@@ -353,11 +413,41 @@ def contents_index_path(book_root: Path, chinese: bool) -> Path:
     return book_root / ("0_大纲.md" if chinese else "0_CONTENTS.md")
 
 
-def create_markdown_file(path: Path, title: str | None = None) -> None:
+SCOPE_COMMENT_RE = re.compile(r"^<!-- scope: .* -->$", re.MULTILINE)
+
+
+def scope_comment(scope: str) -> str:
+    # Invisible in rendered Markdown; tells whoever writes the section
+    # what it covers and what it must not repeat.
+    return f"<!-- scope: {scope.replace('-->', '-- >')} -->"
+
+
+def create_markdown_file(
+    path: Path, title: str | None = None, scope: str | None = None
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    if not path.exists() or (title and not path.read_text(encoding="utf-8").strip()):
+    if not path.exists() or (
+        (title or scope) and not path.read_text(encoding="utf-8").strip()
+    ):
         content = f"# {title}\n\n" if title else ""
+        if scope:
+            content += scope_comment(scope) + "\n\n"
         path.write_text(content, encoding="utf-8")
+        return
+    if scope:
+        # Keep the scope comment in sync with the JSON outline without
+        # touching the section body.
+        original = path.read_text(encoding="utf-8")
+        comment = scope_comment(scope)
+        if SCOPE_COMMENT_RE.search(original):
+            updated = SCOPE_COMMENT_RE.sub(comment, original, count=1)
+        else:
+            lines = original.splitlines(keepends=True)
+            insert_at = 1 if lines and lines[0].startswith("# ") else 0
+            lines.insert(insert_at, "\n" + comment + "\n")
+            updated = "".join(lines)
+        if updated != original:
+            path.write_text(updated, encoding="utf-8")
 
 
 def create_json_markdown_files(raw_node: dict[str, Any], parent: Path) -> None:
@@ -406,29 +496,45 @@ def create_outline(
                 chinese=chinese,
             )
             title = f"{number} {pretty_title(child['title'])}"
-            create_markdown_file(index_path, title)
+            create_markdown_file(index_path, title, scope=node_scope(child))
             create_json_markdown_files(child, child_dir)
             create_outline(children, child_dir, number, book_root, chinese)
         else:
             filename = f"{slug}.md"
             title = f"{number} {pretty_title(child['title'])}"
-            create_markdown_file(parent / filename, title)
+            create_markdown_file(parent / filename, title, scope=node_scope(child))
 
 
-def create_folder_and_files(json_file: Path, output_dir: Path) -> Path:
+def create_folder_and_files(
+    json_file: Path, output_dir: Path, require_scope: bool = False
+) -> Path:
     with json_file.open("r", encoding="utf-8") as handle:
         data = json.load(handle)
     if not isinstance(data, dict):
         raise ValueError("JSON 顶层必须是对象")
     normalize_outline(data)
-    validate(data)
+    with_scope, total, missing = validate(data, require_scope=require_scope)
+    # Report on stderr: stdout must stay the root path for write_book.py.
+    print(
+        f"范围说明（scope）覆盖：{with_scope}/{total} 个节点",
+        file=sys.stderr,
+    )
+    if missing:
+        shown = "；".join(missing[:10])
+        extra = f"；……另有 {len(missing) - 10} 个" if len(missing) > 10 else ""
+        print(
+            f"警告：{len(missing)} 个节点缺少 scope（范围说明）：{shown}{extra}",
+            file=sys.stderr,
+        )
 
     root_dir = output_dir / safe_component(data["title"])
     root_dir.mkdir(parents=True, exist_ok=True)
     chinese = has_chinese_text(data)
     create_json_markdown_files(data, root_dir)
     create_outline(get_children(data), root_dir, "", root_dir, chinese)
-    create_markdown_file(contents_index_path(root_dir, chinese))
+    create_markdown_file(
+        contents_index_path(root_dir, chinese), scope=node_scope(data)
+    )
     return root_dir
 
 
@@ -438,13 +544,20 @@ def main() -> int:
     )
     parser.add_argument("json_file", type=Path)
     parser.add_argument("-o", "--output-dir", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--require-scope",
+        action="store_true",
+        help='要求每个节点都有 "scope"（范围说明），缺失时报错退出',
+    )
     args = parser.parse_args()
 
     json_file = resolve_json_file(args.json_file)
     output_dir = args.output_dir.expanduser().resolve()
 
     try:
-        root_dir = create_folder_and_files(json_file, output_dir)
+        root_dir = create_folder_and_files(
+            json_file, output_dir, require_scope=args.require_scope
+        )
     except (OSError, json.JSONDecodeError, ValueError) as exc:
         print(f"读取或创建失败：{exc}", file=sys.stderr)
         return 1

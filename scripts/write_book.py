@@ -35,6 +35,11 @@ def main() -> int:
         default=Path.cwd(),
         help="输出父目录；省略时使用当前工作目录",
     )
+    parser.add_argument(
+        "--require-scope",
+        action="store_true",
+        help='要求 JSON 大纲每个节点都有 "scope"（范围说明），缺失时报错退出',
+    )
     args = parser.parse_args()
 
     if args.json_file is None:
@@ -73,14 +78,17 @@ def main() -> int:
     folder_names_script = scripts_dir / "check_folder_names.py"
     chapter_links_script = scripts_dir / "check_chapter_links.py"
 
+    create_command = [
+        sys.executable,
+        str(create_script),
+        str(args.json_file),
+        "--output-dir",
+        str(args.output_dir.expanduser().resolve()),
+    ]
+    if args.require_scope:
+        create_command.append("--require-scope")
     create_result = subprocess.run(
-        [
-            sys.executable,
-            str(create_script),
-            str(args.json_file),
-            "--output-dir",
-            str(args.output_dir.expanduser().resolve()),
-        ],
+        create_command,
         stdout=subprocess.PIPE,
         text=True,
     )
