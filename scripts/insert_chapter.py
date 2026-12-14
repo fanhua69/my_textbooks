@@ -3,10 +3,10 @@
 insert_chapter.py — 在教材目录树中按编号插入新的一节（自动重编号后续兄弟节点及子树）
 
 用法:
-    python insert_chapter.py "<节编号>" "<章节名>" [--dry-run]
+    python insert_chapter.py <节编号> <章节名...> [--dry-run]
 
 示例:
-    python insert_chapter.py "1.1" "smart pointers"
+    python insert_chapter.py 1.1 smart pointers
 """
 
 from __future__ import annotations
@@ -328,10 +328,14 @@ def insert_chapter(
 
 def main() -> None:
     parser = argparse.ArgumentParser(
-        description="在教材目录树中按编号插入新的一节（两个参数：节编号、章节名）"
+        description="在教材目录树中按编号插入新的一节（编号后的所有参数组成章节名）"
     )
     parser.add_argument("section_num", help="节编号，例如 2.1.3")
-    parser.add_argument("chapter_name", help='章节名，例如 "name of the chapter"')
+    parser.add_argument(
+        "chapter_name",
+        nargs="+",
+        help='章节名，例如 name of the chapter（可不加引号）',
+    )
     parser.add_argument("--dry-run", action="store_true", help="仅预览变更，不修改磁盘")
     args = parser.parse_args()
 
@@ -346,7 +350,7 @@ def main() -> None:
         insert_chapter(
             textbook_root=textbook_root,
             section_num=args.section_num,
-            chapter_name=args.chapter_name,
+            chapter_name=" ".join(args.chapter_name),
             dry_run=args.dry_run,
         )
     except Exception as e:
