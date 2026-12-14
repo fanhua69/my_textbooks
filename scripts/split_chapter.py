@@ -12,6 +12,10 @@ from book_paths import (
     find_direct_section_entries,
     find_section_entries,
 )
+from check_chapter_links import (
+    has_concrete_content_text,
+    strip_generated_sections,
+)
 from index_paths import (
     index_filename,
     normalize_index_filenames,
@@ -573,6 +577,7 @@ def split_directory_chapter(
     force: bool,
     keep_source: bool,
     archive_original: bool = True,
+    merge_preamble_to_parent: bool = True,
 ) -> tuple[bool, Path]:
     """Split a directory chapter's numbered index file into sibling Markdown files."""
     book_root = find_book_root(target_dir)
@@ -609,12 +614,13 @@ def split_directory_chapter(
     ]
     if not spans:
         return False, index_file
-    merge_leading_preamble(
-        book_root,
-        target_dir,
-        content,
-        all_spans[0].heading_level,
-    )
+    if merge_preamble_to_parent:
+        merge_leading_preamble(
+            book_root,
+            target_dir,
+            content,
+            all_spans[0].heading_level,
+        )
 
     if not dry_run and archive_original:
         removed_dir = book_root / ".removed"
@@ -688,9 +694,10 @@ def split_file_chapter(
     dry_run: bool,
     force: bool,
     keep_source: bool,
+    merge_preamble_to_parent: bool = True,
 ) -> tuple[bool, Path]:
     """Convert a Markdown file into a same-name directory, then split it."""
-    target_name = strip_english_parentheticals(source_file.stem).strip()
+    target_name = source_file.stem
     target_dir = source_file.with_name(target_name)
     print(f"源文件: {source_file}")
     print(f"新建目录: {target_dir}")
@@ -746,6 +753,7 @@ def split_file_chapter(
         force=force,
         keep_source=keep_source,
         archive_original=False,
+        merge_preamble_to_parent=merge_preamble_to_parent,
     )
 
 
@@ -813,6 +821,7 @@ def main() -> int:
 
     chapter_parts = args.chapter_id.split(".")
     parent_directories = []
+    index_marker_file: Path | None = None
     if len(chapter_parts) > 1:
         parent_id = ".".join(chapter_parts[:-1])
         parent_directories = [
@@ -832,18 +841,35 @@ def main() -> int:
             )
         ]
         if not source_files:
-            print(
-                f"提示: 在目录 '{parent_directories[0]}' 下没有找到"
-                f"以 '{args.chapter_id}_' 开头的 Markdown 文件，"
-                "未执行拆分。"
+            if re.fullmatch(r"0+", chapter_parts[-1]):
+                book_root = find_book_root(root_path)
+                for parent_dir in parent_directories:
+                    candidate = section_index_path(book_root, parent_dir)
+                    if candidate.is_file():
+                        index_marker_file = candidate
+                        break
+            if index_marker_file is None:
+                print(
+                    f"提示: 在目录 '{parent_directories[0]}' 下没有找到"
+                    f"以 '{args.chapter_id}_' 开头的 Markdown 文件"
+                    "或对应的索引文件，未执行拆分。"
+                )
+                return 0
+            index_content = strip_generated_sections(
+                index_marker_file.read_text(encoding="utf-8"),
+                is_book_root=False,
             )
-            return 0
-        if len(source_files) > 1:
-            print(
-                f"提示: 找到多个匹配文件，默认使用第一个: {source_files[0][0]}",
-                file=sys.stderr,
-            )
-        target_entry, entry_kind = source_files[0]
+            if not has_concrete_content_text(index_content):
+                print("提示: 索引文件中没有可拆分的具体内容，未执行拆分。")
+                return 0
+            target_entry, entry_kind = index_marker_file, "file"
+        else:
+            if len(source_files) > 1:
+                print(
+                    f"提示: 找到多个匹配文件，默认使用第一个: {source_files[0][0]}",
+                    file=sys.stderr,
+                )
+            target_entry, entry_kind = source_files[0]
     else:
         try:
             target_entry, entry_kind = find_chapter_entry(
@@ -869,6 +895,7 @@ def main() -> int:
             dry_run=args.dry_run,
             force=args.force,
             keep_source=args.keep_source,
+            merge_preamble_to_parent=index_marker_file is None,
         )
 
     if args.dry_run:

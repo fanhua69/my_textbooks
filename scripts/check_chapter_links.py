@@ -120,19 +120,41 @@ def discover(root_path: Path) -> Section:
         book_root=root_path,
     )
 
-    def walk(section: Section) -> None:
+    def zero_index_container_index(directory: Path) -> Path | None:
+        match = NUMBER_PREFIX.match(directory.name)
+        if match is None:
+            return None
+        parts = match.group(1).split(".")
+        if len(parts) < 2 or parts[-1] != "0":
+            return None
+        index_path = section_index_path(root_path, directory)
+        if index_path.is_file() and is_index_marker_name(index_path.name):
+            return index_path
+        return None
+
+    def walk(
+        section: Section,
+        directory: Path | None = None,
+        recurse: bool = True,
+    ) -> None:
+        scan_directory = directory or section.directory
         entries = [
             entry
-            for entry in section.directory.iterdir()
+            for entry in scan_directory.iterdir()
             if not entry.name.startswith(".")
             and not (
-                section.directory == root_path
+                scan_directory == root_path
                 and entry.is_dir()
                 and entry.name == "removed"
             )
         ]
         for entry in entries:
             if entry.is_dir():
+                container_index = zero_index_container_index(entry)
+                if container_index is not None:
+                    section.markdown_path = container_index
+                    walk(section, entry, recurse=False)
+                    continue
                 children = Section(
                     directory=entry,
                     name=entry.name,
@@ -148,7 +170,7 @@ def discover(root_path: Path) -> Section:
             ):
                 section.children.append(
                     Section(
-                        directory=section.directory,
+                        directory=scan_directory,
                         name=entry.stem,
                         book_root=root_path,
                         parent=section,
@@ -157,9 +179,10 @@ def discover(root_path: Path) -> Section:
                 )
 
         section.children.sort(key=lambda child: sort_key(child.name))
-        for child in section.children:
-            if child.markdown_path is None:
-                walk(child)
+        if recurse:
+            for child in section.children:
+                if child.markdown_path is None:
+                    walk(child)
 
     walk(root)
     return root
@@ -478,16 +501,15 @@ def rebuild_markdown(
             )
 
     if section.directory == section.book_root:
-        lines.extend(["", "## 当前存在的内容目录", ""])
+        content_lines: list[str] = []
         for index, child in enumerate(section.children, start=1):
             part_number = child.section_number or f"{index:02d}"
             print(f"正在检索第{part_number}部分......", flush=True)
             scan_progress = [0]
-            lines.extend(
+            content_lines.extend(
                 content_tree_lines(
                     child,
                     section,
-                    include_empty_section=True,
                     scan_progress=scan_progress,
                     part_number=part_number,
                     states=states,
@@ -498,6 +520,9 @@ def rebuild_markdown(
                 f"第{part_number}部分检索完成（共 {scan_progress[0]} 项）",
                 flush=True,
             )
+        if content_lines:
+            lines.extend(["", "## 当前存在的内容目录", ""])
+            lines.extend(content_lines)
 
     lines.extend(["", "---", "", "## 导航", ""])
     if previous is not None:

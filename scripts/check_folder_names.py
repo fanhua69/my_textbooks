@@ -65,6 +65,14 @@ def parse_directory(directory: Path) -> tuple[str | None, str]:
     return match.group(1), suffix
 
 
+def is_index_container_directory(root: Path, directory: Path) -> bool:
+    number, _ = parse_directory(directory)
+    if number is None or number_parts(number)[-1] != 0:
+        return False
+    index_file = section_index_path(root, directory)
+    return index_file.is_file() and is_index_marker_name(index_file.name)
+
+
 def normalize_markdown_titles(root: Path, dry_run: bool) -> tuple[int, int]:
     processed = 0
     changed = 0
@@ -152,7 +160,14 @@ def collect_renames(
                 and not path.name.startswith(".")
             )
         ]
-        ordered = sort_siblings(entries)
+        index_directories = [
+            entry
+            for entry in entries
+            if entry.is_dir() and is_index_container_directory(root, entry)
+        ]
+        ordered = sort_siblings(
+            [entry for entry in entries if entry not in index_directories]
+        )
         number_width = len(str(len(ordered)))
 
         for index, entry in enumerate(ordered, start=1):
@@ -179,6 +194,16 @@ def collect_renames(
                 target_name = f"{target_number}_{suffix}.md"
                 target = target_parent / target_name
                 renames.append((entry, target))
+
+        for entry in sort_siblings(index_directories):
+            number, suffix = parse_directory(entry)
+            if number is None:
+                continue
+            suffix = suffix.replace(" ", "_")
+            target = target_parent / f"{number}_{suffix}"
+            if entry != target:
+                renames.append((entry, target))
+            visit(entry, target, number)
 
         if parent == root:
             for entry in parent.iterdir():
